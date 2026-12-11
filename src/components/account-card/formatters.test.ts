@@ -12,6 +12,7 @@ import {
   formatMarkExpiryLine,
   formatMarkRemaining,
   formatRateLimitClock,
+  formatRateLimitModelShort,
   formatRateLimitRemaining,
   formatTravelRemaining,
   isMarkExpired,
@@ -44,6 +45,20 @@ describe("限额倒计时格式化", () => {
     expect(formatRateLimitClock(new Date(2026, 8, 17, 18, 30).getTime(), now)).toBe("18:30");
     expect(formatRateLimitClock(new Date(2026, 8, 18, 9, 5).getTime(), now)).toBe("明天 09:05");
     expect(formatRateLimitClock(new Date(2026, 8, 20, 9, 5).getTime(), now)).toBe("9/20 09:05");
+  });
+
+  it("模型短名去掉 claude- 前缀与日期戳，仍过长时截断（ISS-11）", () => {
+    expect(formatRateLimitModelShort("claude-sonnet-4-5-20250929")).toBe("sonnet-4-5");
+    expect(formatRateLimitModelShort("claude-opus-4-1-20250805")).toBe("opus-4-1");
+    // 无前缀 / 无日期戳：原样（短名不超过 12 字符）
+    expect(formatRateLimitModelShort("gpt-5")).toBe("gpt-5");
+    expect(formatRateLimitModelShort("hy3")).toBe("hy3");
+    // 超过 12 字符：截断，完整串仍留在 tooltip
+    expect(formatRateLimitModelShort("claude-very-long-model-name")).toBe("very-long-mo…");
+    // 未知 / 空：不写「未知模型」到卡面
+    expect(formatRateLimitModelShort(null)).toBeNull();
+    expect(formatRateLimitModelShort("unknown")).toBeNull();
+    expect(formatRateLimitModelShort("   ")).toBeNull();
   });
 });
 

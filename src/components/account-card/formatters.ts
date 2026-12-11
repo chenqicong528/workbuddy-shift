@@ -132,6 +132,27 @@ export function formatRateLimitClock(resetAt: number, now: number): string {
   return `${reset.getMonth() + 1}/${reset.getDate()} ${time}`;
 }
 
+/**
+ * 限流模型的**卡面短名**（issue #101 / ISS-11）。
+ *
+ * 卡片上的限额徽标要一眼看出「哪个模型受限、几点恢复」，而官方模型串形如
+ * `claude-sonnet-4-5-20250929`：原样上卡会把整行徽标占满（紧凑卡只有 ~340px，
+ * 徽标区是唯一的让位方）。规则只做两件事，都不改变语义：
+ *
+ * - 去掉 `claude-` 前缀与结尾的 `-YYYYMMDD` 日期戳（`sonnet-4-5`）；
+ * - 仍超过 12 字符时截断并加 `…`，完整串始终留在 tooltip 里。
+ *
+ * 未知 / 空模型返回 `null`：调用方据此省略模型段（只给时间），不写「未知模型」到卡面。
+ */
+export function formatRateLimitModelShort(model?: string | null): string | null {
+  const raw = model?.trim();
+  if (!raw || raw === "unknown") return null;
+  const withoutPrefix = raw.startsWith("claude-") ? raw.slice("claude-".length) : raw;
+  const withoutDate = withoutPrefix.replace(/-\d{8}$/, "");
+  const short = withoutDate || withoutPrefix;
+  return short.length > 12 ? `${short.slice(0, 12)}…` : short;
+}
+
 /* -------------------------------------------------------------------------- */
 /* 账号标记（R5-04）                                                          */
 /* -------------------------------------------------------------------------- */

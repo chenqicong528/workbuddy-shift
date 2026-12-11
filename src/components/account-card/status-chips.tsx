@@ -29,6 +29,7 @@ import { refreshFailureChip } from "./refresh-failure-chip";
 import {
   formatLastUsedAgo,
   formatRateLimitClock,
+  formatRateLimitModelShort,
   formatRateLimitRemaining,
   jetbrainsTooltip,
   lastUsedAriaLabel,
@@ -211,7 +212,7 @@ export function AccountStatusChips({
     chips.push({
       key: "rateLimit",
       priority: STATUS_PRIORITY.rateLimit,
-      detail: limits.label,
+      detail: limits.summary,
       node: rateLimitChip(rateLimits, now, rateLimitBorrowed, compact),
     });
   }
@@ -535,18 +536,42 @@ const SOURCE_LABELS: Record<string, string> = {
 const sourceLabelOf = (source?: string) =>
   source ? (SOURCE_LABELS[source] ?? "其它客户端") : null;
 
-/** 限额的纯文本摘要（chip 的 aria-label 与 `+N` 的 detail 共用，保证两处文案一致）。 */
+interface RateLimitInfo {
+  /** 完整描述：`+N` 的 detail 与 `aria-label` 共用，保证两处文案一致。 */
+  summary: string;
+  /** 紧凑卡文案（只给时刻）：`限额至 明天 08:57`。 */
+  compact: string;
+  /** 常规卡文案（带模型短名）：`sonnet-4-5 · 明天 08:57 恢复`。 */
+  full: string;
+  /** 逐条的完整描述（tooltip 正文）。 */
+  lines: string[];
+  /** 受限模型条数（>1 时徽标带角标）。 */
+  count: number;
+  borrowed: RateLimitBorrowed | null;
+}
+
+/**
+ * 限额的纯文本摘要。
+ *
+ * ISS-11（issue #101）改了两处判定，都是「用户看不到时间」的成因：
+ *
+ * 1. **自有记录优先**。`borrowed` 原本只要账号有非 vscode 来源就产出，于是
+ *    「本账号就是被这台客户端限流」也会走兜底分支，文案变成「WorkBuddy 限流至 …」
+ *    「来自 WorkBuddy 的记录」（像在指别处），而且顶掉了能显示模型名的自有记录。
+ *    现在只有**该账号一条自有记录都没有**时才用兜底（VS Code 无自有记录的原始场景）。
+ * 2. **卡面给出时刻**。紧凑模式默认开启，过去这里只产出一个无文字的 Gauge 图标，
+ *    重置时刻藏在 tooltip 里 —— 用户「关掉弹窗就不知道几点恢复」正是这个原因。
+ */
 function rateLimitInfo(
   limits: RateLimitEntry[] | undefined,
   now: number,
   borrowed?: RateLimitBorrowed | null,
-): { label: string; lines: string[]; count: number; borrowed: RateLimitBorrowed | null } | null {
+): RateLimitInfo | null {
   const active = (limits ?? [])
     .filter((limit) => Number.isFinite(limit.resetAt) && limit.resetAt > now)
     .sort((left, right) => left.resetAt - right.resetAt);
-  const ownVscode = active.some((limit) => limit.source === "vscode-ext");
   const activeBorrowed =
-    borrowed && Number.isFinite(borrowed.resetAt) && borrowed.resetAt > now && !ownVscode
+    active.length === 0 && borrowed && Number.isFinite(borrowed.resetAt) && borrowed.resetAt > now
       ? borrowed
       : null;
   if (active.length === 0 && !activeBorrowed) return null;
@@ -556,63 +581,111 @@ function rateLimitInfo(
   });
   if (activeBorrowed) {
     const clock = formatRateLimitClock(activeBorrowed.resetAt, now);
+    // 文案用**真实来源**（WorkBuddy / WorkBuddy 国际版 / CodeBuddy CLI…），不再笼统说
+    // 「其它客户端」：用户看到 WorkBuddy 桌面端限流却写着「其它客户端」会以为是误报。
     return {
-      // 文案用**真实来源**（WorkBuddy / WorkBuddy 国际版 / CodeBuddy CLI…），不再笼统说
-      // 「其它客户端」：用户看到 WorkBuddy 桌面端限流却写着「其它客户端」会以为是误报。
-      label: `${activeBorrowed.sourceLabel} 限流至 ${clock}`,
+      summary: `${activeBorrowed.sourceLabel} 限流至 ${clock}`,
+      compact: `限流至 ${clock}`,
+      full: `${activeBorrowed.sourceLabel} 限流至 ${clock}`,
       lines,
-      count: active.length,
+      count: 0,
       borrowed: activeBorrowed,
     };
   }
-  return { label: `模型限额：${lines.join("；")}`, lines, count: active.length, borrowed: null };
+  // 多模型时取**最早恢复**的那条上卡面（「我现在该用哪个账号」的直接答案），
+  // 其余进 tooltip，条数用角标表示（D29）。
+  const earliest = active[0];
+  const clock = formatRateLimitClock(earliest.resetAt, now);
+  const model = formatRateLimitModelShort(earliest.model);
+  // 紧凑卡只留时钟、不写「限额至」：340px 宽、还要和 3~4 个操作图标共用一行，
+  // 11 个字会把账号名挤成「软件学…」（实测）。语义由 Gauge 图标 + warning 配色承担，
+  // 完整说明在 tooltip。
+  const compactLabel = clock;
+  return {
+    summary: `模型限额：${lines.join("；")}`,
+    compact: compactLabel,
+    // 顺序是**时刻在前、模型在后**（D28 要求常规卡带模型）：这一行在常规卡里只分到
+    // 半行宽（与右侧水印共用），从左到右截断时先切模型、保住时刻 —— 反之会截成
+    // 「sonnet-4-5 · 明天 08:…」，把用户唯一想要的信息吃掉（实测）。
+    full: model ? `${clock} 恢复 · ${model}` : `限额至 ${clock}`,
+    lines,
+    count: active.length,
+    borrowed: null,
+  };
+}
+
+/**
+ * 限额徽标：**图标 + 文字**（两种卡片形态都是），文字就是恢复时刻。
+ *
+ * 不复用 `statusIconChip`：那条路径只在 `aria-label`/tooltip 里保留文案，图标本身无字，
+ * 这正是 issue #101 的问题（用户不 hover 就永远看不到「几点恢复」）。
+ */
+function rateLimitBadge({
+  label,
+  summary,
+  tooltip,
+  count,
+}: {
+  label: string;
+  summary: string;
+  tooltip: ReactNode;
+  count?: number;
+}) {
+  const badge = count != null && count > 1;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge
+          variant="warning"
+          className={cn(chipClass, "max-w-full gap-1 px-1.5")}
+          aria-label={summary}
+        >
+          <Gauge className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{label}</span>
+          {badge ? (
+            <span
+              aria-hidden="true"
+              className="flex h-3 min-w-3 shrink-0 items-center justify-center rounded-full bg-warning px-0.5 text-[9px] font-semibold leading-none tabular-nums text-white"
+            >
+              {count}
+            </span>
+          ) : null}
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent side="top">{tooltip}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 export function rateLimitChip(
   limits: RateLimitEntry[] | undefined,
   now: number,
   borrowed?: RateLimitBorrowed | null,
-  /** 紧凑卡片空间不足：兜底提示退化为图标 + tooltip，避免挤掉账号名。 */
+  /** 紧凑卡片空间不足：文案只留时刻，模型名进 tooltip（D28）。 */
   compact = false,
 ) {
   const info = rateLimitInfo(limits, now, borrowed);
   if (!info) return null;
-  const { label, lines, count, borrowed: activeBorrowed } = info;
+  const { summary, compact: compactLabel, full, lines, count, borrowed: activeBorrowed } = info;
 
-  // 13-B：VS Code 无自有记录时只给「兜底提示」，不把其它客户端的模型限额冒充成 VS Code 的。
+  // 13-B：VS Code 无自有记录时才给「兜底提示」，不把其它客户端的模型限额冒充成 VS Code 的。
   if (activeBorrowed) {
-    const tooltip = (
-      <span className="flex flex-col gap-0.5 text-[11px] leading-4">
-        <span>来自 {activeBorrowed.sourceLabel} 的记录；当前客户端用到同一账号/模型时可能同样受限。</span>
-        {lines.map((line) => (
-          <span key={line}>{line}</span>
-        ))}
-      </span>
-    );
-    // 紧凑卡片：图标 + tooltip，给账号名让出宽度。
-    if (compact) {
-      return statusIconChip({
-        icon: <Gauge className="size-3.5" />,
-        label,
-        tooltip,
-        variant: "warning",
-      });
-    }
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Badge variant="warning" className={cn(chipClass, "gap-1 px-1.5")}>
-            <Gauge className="size-3.5" aria-hidden="true" />
-            {label}
-          </Badge>
-        </TooltipTrigger>
-        <TooltipContent side="top">{tooltip}</TooltipContent>
-      </Tooltip>
-    );
+    return rateLimitBadge({
+      label: compact ? compactLabel : full,
+      summary,
+      tooltip: (
+        <span className="flex flex-col gap-0.5 text-[11px] leading-4">
+          <span>来自 {activeBorrowed.sourceLabel} 的记录；当前客户端用到同一账号/模型时可能同样受限。</span>
+          {lines.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+        </span>
+      ),
+    });
   }
-  return statusIconChip({
-    icon: <Gauge className="size-3.5" />,
-    label: `模型限额：${lines.join("；")}`,
+  return rateLimitBadge({
+    label: compact ? compactLabel : full,
+    summary,
     // 多模型时会有多行，字号比全局 TooltipContent（text-xs）再小一号。
     tooltip: (
       <span className="flex flex-col gap-0.5 text-[11px] leading-4">
@@ -621,8 +694,7 @@ export function rateLimitChip(
         ))}
       </span>
     ),
-    variant: "warning",
-    count: count,
+    count,
   });
 }
 
