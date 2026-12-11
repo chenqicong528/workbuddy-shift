@@ -13,6 +13,7 @@ import type {
   RenewalOwnershipSnapshot,
   RenewalRole,
 } from "@/lib/types";
+import type { RenewalStatusInfo } from "@/components/account-card/types";
 
 /** owner 状态 → 用户可见短标题。 */
 export const RENEWAL_OWNER_LABELS: Record<RenewalOwner, string> = {
@@ -241,8 +242,34 @@ export function cardRenewalBadge(
   return { ...badge, action: needsOAuthRelogin(entry.owner) ? "relogin" : null };
 }
 
-/** 安全交接的最终判定：以「读回来的后端状态」为准，而不是以 RPC 是否抛错为准。 */
-export type HandoffOutcome =
+/**
+ * ISS-08：徽标 → 卡片上的两种形态，二者互斥。
+ *
+ * 分流判据**只有 `action` 是否为空**（不按 `tone`）：`action === null` 是纯信息，进标题行
+ * chip（零新增高度）；`action === claim | relogin` 需要用户动手，进卡内提示条。
+ * 纯函数化是为了让「信息态只出 chip、动作态只出条、两者不同时出现、无状态都不出」
+ * 能被单测钉住，而不是靠渲染结果反推。
+ */
+export function renewalCardPresentation(badge: RenewalCardBadge | null): {
+  status: RenewalStatusInfo | null;
+  notice: RenewalCardBadge | null;
+} {
+  if (!badge) return { status: null, notice: null };
+  if (badge.action === null) {
+    return {
+      status: {
+        label: badge.label,
+        tone: badge.tone,
+        // tooltip 用 `reason ?? recovery`：两段都没有时退化为标题本身（不显示空白）。
+        detail: badge.reason ?? badge.recovery,
+      },
+      notice: null,
+    };
+  }
+  return { status: null, notice: badge };
+}
+
+/** 安全交接的最终判定：以「读回来的后端状态」为准，而不是以 RPC 是否抛错为准。 */export type HandoffOutcome =
   | { kind: "success" }
   | { kind: "failure"; message: string }
   | { kind: "pending" };

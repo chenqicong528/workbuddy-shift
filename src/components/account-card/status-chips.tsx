@@ -39,6 +39,7 @@ import {
 import { AccountMarkChip } from "./mark-chip";
 import { HiddenStatusChips } from "./overflow-chip";
 import { selectCompactStatusChips, STATUS_PRIORITY, type StatusChipDescriptor } from "./status-selection";
+import type { RenewalStatusInfo } from "./types";
 
 // 兼容既有导入方（`credit-section.tsx` 仍从本模块取 chipClass）。
 export { chipClass };
@@ -78,6 +79,8 @@ export function AccountStatusChips({
   onEditMark,
   rateLimits,
   rateLimitBorrowed,
+  /** 续期状态的**纯信息**形态（ISS-08）：标题行 chip，tooltip 承载原因/恢复说明。 */
+  renewalStatus,
   todayCheckedIn,
   travelStatus,
 }: {
@@ -99,6 +102,13 @@ export function AccountStatusChips({
   onEditMark?: () => void;
   rateLimits?: RateLimitEntry[];
   rateLimitBorrowed?: RateLimitBorrowed | null;
+  /**
+   * 续期状态（ISS-08）：`cardRenewalBadge` 的 `action === null` 形态。
+   *
+   * 与「需重新登录」不是同一件事（那条说账号本身失效），与「凭据已加密」也不重复；
+   * 因此单独出一个 chip，文案直接用后端状态的前端投影，不自创。
+   */
+  renewalStatus?: RenewalStatusInfo | null;
   todayCheckedIn?: boolean;
   travelStatus?: TravelStatus;
 }) {
@@ -256,6 +266,27 @@ export function AccountStatusChips({
         ),
       });
     }
+  }
+
+  // 8.5）续期状态（ISS-08）：只在「不需要用户动作」时走 chip；需要动作的形态
+  //      （claim / relogin）由卡内 `RenewalNoticeBar` 承载，两者互斥（见 `accounts-grid`）。
+  //      这里不新增同义黄标：文案是「官方客户端正在使用 / 本机只读 / 官方客户端持有（可切回）/
+  //      所有权待确认」，与上面的「需重新登录」「凭据已加密」语义不重叠。
+  if (renewalStatus) {
+    chips.push({
+      key: "renewalStatus",
+      priority: STATUS_PRIORITY.renewalStatus,
+      detail: renewalStatus.label,
+      node: (
+        <Badge
+          variant={renewalStatus.tone === "muted" ? "secondary" : renewalStatus.tone}
+          className={chipClass}
+          title={renewalStatus.detail ?? renewalStatus.label}
+        >
+          {renewalStatus.label}
+        </Badge>
+      ),
+    });
   }
 
   // Q9：判据与文案都由 `keepaliveOverdueChip` 决定（到期为主、缺 `expiresAt` 才退化到闲置）；

@@ -13,9 +13,9 @@ import { cn } from "@/lib/utils";
 
 import type { AccountsPageController } from "../hooks/use-accounts-page";
 import type { RenewalOwnershipController } from "../hooks/use-renewal-ownership";
-import { refreshAllowed } from "../renewal-ownership";
+import { cardRenewalBadge, refreshAllowed, renewalCardPresentation } from "../renewal-ownership";
 import { CreditFailureNotice } from "./credit-failure-notice";
-import { RenewalOwnerStrip } from "./renewal-owner-strip";
+import { RenewalNoticeBar } from "./renewal-notice-bar";
 
 function isWorkbuddyCurrent(account: AccountMeta, current: AppStatus["current"] | undefined): boolean {
   if (!current) return false;
@@ -199,9 +199,16 @@ export function AccountsGrid({
       {renderedAccounts.map((account) => {
         /* 该账号的续期闸门结论：**只**看后端 allowed + 设备角色（见 refreshAllowed）。
            为 false 时把 onRefresh 摘掉，卡片菜单里的「立即续期」随之禁用；
-           原因与恢复动作由卡片上方的 RenewalOwnerStrip 说明（都来自后端 owner 状态）。 */
+           原因与恢复动作由卡片内的两种形态说明（都来自后端 owner 状态，ISS-08）：
+           信息态 → 标题行 chip，动作态 → 卡内提示条，二者互斥。 */
         const renewalEntry = renewal.map.get(account.id);
         const canRefresh = refreshAllowed(renewal.role, renewalEntry);
+        const renewalBadge = cardRenewalBadge(
+          renewal.role,
+          renewalEntry,
+          account.credentialKind,
+        );
+        const renewalPresentation = renewalCardPresentation(renewalBadge);
         return (
         /* 锚点容器（Q29）：账号总览页点一行会跳到 `/?focus=<id>`，账号页按这个 id 滚动定位。
            包一层 div 而不是给 AccountCard 加 prop：卡片结构不动，`[&>article]:flex-1` 保证
@@ -218,14 +225,6 @@ export function AccountsGrid({
               "rounded-[14px] ring-2 ring-primary ring-offset-2 ring-offset-background",
           )}
         >
-        <RenewalOwnerStrip
-          account={account}
-          role={renewal.role}
-          entry={renewalEntry}
-          claiming={renewal.claimingId === account.id}
-          onClaim={renewal.claim}
-          onRelogin={page.setReloginTarget}
-        />
         <AccountCard
           account={account}
           compact={compact}
@@ -248,6 +247,19 @@ export function AccountsGrid({
           // R9-07：信封账号的 chip 按「有效读取能力」显示，判据是这份全局配置。
           credentialConfig={credentialConfig.config}
           keepaliveConfig={keepaliveConfig}
+          // ISS-08：信息态 → 标题行 chip；动作态 → 卡内提示条（二者由同一个徽标分流，互斥）。
+          renewalStatus={renewalPresentation.status}
+          renewalNotice={
+            renewalPresentation.notice ? (
+              <RenewalNoticeBar
+                account={account}
+                badge={renewalPresentation.notice}
+                claiming={renewal.claimingId === account.id}
+                onClaim={renewal.claim}
+                onRelogin={page.setReloginTarget}
+              />
+            ) : undefined
+          }
           workbuddyActive={enabledTools.workbuddy && isWorkbuddyCurrent(account, current)}
           codebuddyCliConfigured={codebuddyCli?.configured && !codebuddyCli.migrationRequired && !codebuddyCli.syncPending && !codebuddyCli.syncInProgress}
           codebuddyCliActive={enabledTools.codebuddyCli && account.id === cliCurrentAccountId}

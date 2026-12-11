@@ -67,6 +67,7 @@ export function AccountCard(props: AccountCardProps) {
               onEditMark={props.onShowMark ? () => props.onShowMark?.(props.account) : undefined}
               rateLimits={rateLimits}
               rateLimitBorrowed={rateLimitBorrowed}
+              renewalStatus={props.renewalStatus}
               todayCheckedIn={todayCheckedIn}
               travelStatus={travelStatus}
             />
@@ -74,6 +75,11 @@ export function AccountCard(props: AccountCardProps) {
         />
         {props.decryptWriteHint ? (
           <div className={compact ? "px-3.5 pb-3 pt-2" : "px-5 pb-3 pt-1"}>{props.decryptWriteHint}</div>
+        ) : null}
+        {/* ISS-08：续期提示条在**卡内**（头部之后、积分区之前），只给内边距，
+            浅色底与圆角由 `RenewalNoticeBar` 自己提供，不再形成「第二张卡」。 */}
+        {props.renewalNotice ? (
+          <div className={compact ? "px-3.5 pb-1 pt-1" : "px-5 pb-1 pt-1"}>{props.renewalNotice}</div>
         ) : null}
         <AccountCreditSection
           account={account}

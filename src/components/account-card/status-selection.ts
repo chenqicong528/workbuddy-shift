@@ -26,6 +26,7 @@ export type StatusChipKey =
   | "checkinDone"
   | "travel"
   | "credential"
+  | "renewalStatus"
   | "lastUsed"
   | "enterprise"
   | "multiTool";
@@ -72,14 +73,20 @@ export const STATUS_PRIORITY: Record<StatusChipKey, number> = {
    */
   credential: 12,
   /**
+   * 续期状态（ISS-08）：**纯信息**形态（官方客户端正在使用 / 本机只读 / 可切回）。
+   * 它解释「为什么本机不续期」，不阻断使用，排在凭据形态之后、纯信息档的开头；
+   * 需要用户动作的形态走卡内提示条，不占 chip 槽。
+   */
+  renewalStatus: 13,
+  /**
    * 「最近切换」（issue #184）：纯信息，但比身份属性更贴近「我刚做了什么」，
    * 所以排在 `enterprise` 之前——紧凑卡只剩一个空槽时优先留下它。
    */
-  lastUsed: 13,
+  lastUsed: 14,
   /** 身份属性。 */
-  enterprise: 14,
+  enterprise: 15,
   /** 多端在用汇总。 */
-  multiTool: 15,
+  multiTool: 16,
 };
 
 /** 紧凑卡固定 3 个状态槽（含标记）。 */

@@ -241,3 +241,43 @@ describe("信封凭据账号的 chip（R6-02 + R9-07）", () => {
     expect(flagged).not.toContain(DECRYPTABLE_CREDENTIAL_LABEL);
   });
 });
+
+describe("续期状态 chip（ISS-08）", () => {
+  it("信息态渲染标题行 chip，说明放在 title（type=button 的卡内条不出现）", () => {
+    const html = renderToStaticMarkup(
+      createElement(AccountStatusChips, {
+        account: account(),
+        activeProductCount: 0,
+        compact: false,
+        renewalStatus: {
+          label: "官方客户端正在使用",
+          tone: "muted",
+          detail: "本机不会为它续期；需要切走时直接切号即可。",
+        },
+        now: Date.now(),
+      }),
+    );
+    expect(html).toContain("官方客户端正在使用");
+    expect(html).toContain("本机不会为它续期");
+    // 纯信息 chip 只是标题行徽标，不渲染卡内提示条（后者由 RenewalNoticeBar 负责）。
+    expect(html).not.toContain("原因与恢复步骤");
+  });
+
+  it("文案原样来自徽标（不自创），tone=warning 用警告色", () => {
+    const html = renderToStaticMarkup(
+      createElement(AccountStatusChips, {
+        account: account(),
+        activeProductCount: 0,
+        compact: false,
+        renewalStatus: {
+          label: "官方客户端持有（可切回）",
+          tone: "warning",
+          detail: "已保存客户端登录态快照：切号即可恢复，无需重新授权。",
+        },
+        now: Date.now(),
+      }),
+    );
+    expect(html).toContain("官方客户端持有（可切回）");
+    expect(html).toContain("bg-warning-soft");
+  });
+});

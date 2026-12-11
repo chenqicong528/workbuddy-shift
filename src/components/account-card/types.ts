@@ -103,10 +103,34 @@ export interface AccountCardProps {
    */
   decryptWriteHint?: ReactNode;
   /**
+   * 续期状态（ISS-08）：**纯信息**形态（`cardRenewalBadge` 的 `action === null`）。
+   *
+   * 渲染成标题行的状态 chip（tooltip 承载原因 / 恢复说明），不占额外高度；
+   * 需要动作的形态走 [`AccountCardProps.renewalNotice`]，两者互斥。
+   */
+  renewalStatus?: RenewalStatusInfo | null;
+  /**
+   * 续期提示条（ISS-08）：**需要动作**形态（`action === claim | relogin`）。
+   *
+   * 渲染在头部之后、积分区之前：提示属于**这张卡**，不是卡外的一块；
+   * 组件本身负责浅色底与圆角，这里只提供内边距，不额外加外框。
+   */
+  renewalNotice?: ReactNode;
+  /**
    * 凭据解密设置（R9-07）：决定信封账号的 chip 是「按需解密」还是「凭据已加密」。
    *
    * `null` / 缺省 = 尚未加载或读取失败 —— 此时 chip 维持「凭据已加密」，不猜能力。
    * 纯展示入参：缺省时卡片行为与改造前逐字一致（老调用方、截图测试都不用改）。
    */
   credentialConfig?: CredentialConfig | null;
+}
+
+/** 续期状态 chip 的展示信息（由账号页的 `cardRenewalBadge` 投影而来，纯文案）。 */
+export interface RenewalStatusInfo {
+  /** 徽标标题，原样使用后端状态的前端投影（不要自创文案）。 */
+  label: string;
+  /** 语气 → Badge variant；`muted` 映射为 `secondary`。 */
+  tone: "success" | "muted" | "warning" | "danger";
+  /** `reason ?? recovery`：放在 title/tooltip 里，解释「为什么」与「怎么办」。 */
+  detail: string | null;
 }

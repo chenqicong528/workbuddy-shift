@@ -85,6 +85,20 @@ describe("selectCompactStatusChips", () => {
     expect(hidden).toEqual([]);
   });
 
+  it("续期状态 chip（ISS-08）按中后位优先级参与 3 槽竞争", () => {
+    // 视觉顺序：续期状态 → 今日已签到 → 旅行 → 企业版；优先级 13 只压过身份属性。
+    const chips = [chip("renewalStatus"), chip("checkinDone"), chip("travel"), chip("enterprise")];
+    const { visible, hidden } = selectCompactStatusChips(chips);
+    expect(keys(visible)).toEqual(["renewalStatus", "checkinDone", "travel"]);
+    expect(keys(hidden)).toEqual(["enterprise"]);
+    // 优先级确实是「中后位」：数字更大 = 更不重要；只压过身份属性与纯信息里的「最近切换」，
+    // 任何可操作 / 阻断状态（relogin / rateLimit / checkinPending）都比它优先。
+    expect(STATUS_PRIORITY.renewalStatus).toBeGreaterThan(STATUS_PRIORITY.travel);
+    expect(STATUS_PRIORITY.renewalStatus).toBeGreaterThan(STATUS_PRIORITY.relogin);
+    expect(STATUS_PRIORITY.renewalStatus).toBeGreaterThan(STATUS_PRIORITY.rateLimit);
+    expect(STATUS_PRIORITY.renewalStatus).toBeLessThan(STATUS_PRIORITY.enterprise);
+  });
+
   it("同级按视觉顺序稳定取舍", () => {
     const chips = [
       chip("travel", { priority: 5 }),
