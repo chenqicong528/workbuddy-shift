@@ -3888,3 +3888,132 @@ fn copy_keeps_quiet_when_source_has_no_project() {
         "源本来没有项目属于正常情况，不该报警：{report}"
     );
 }
+
+/// 5.13 的账号快照列：跨账号副本**不继承**（写 NULL），绑定描述保持原值。
+///
+/// `buddy_snapshot_id` / `artifact_storage` 指向源账号的快照与存储，副本无法证明归属；
+/// `buddy_binding_json` 只是绑定描述（不指向外部行），原样带过去。
+#[test]
+fn copy_does_not_inherit_buddy_snapshot_columns() {
+    let env = Env::new("snapshot-null");
+    {
+        let conn = Connection::open(env.paths().workbuddy_db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                title TEXT,
+                cwd TEXT,
+                buddy_snapshot_id TEXT,
+                buddy_binding_json TEXT,
+                artifact_storage TEXT,
+                created_at INTEGER,
+                updated_at INTEGER,
+                deleted_at INTEGER
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, cwd, buddy_snapshot_id, buddy_binding_json, artifact_storage, created_at, updated_at, deleted_at)
+             VALUES ('src-1', 'uid-a', '会话', 'D:/x', 'snap-1', '{\"bound\":true}', 'art-1', 1000, 2000, NULL)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let outcome = insert_session_copy(CopyRowInput {
+        source_paths: &env.paths(),
+        target_paths: &env.paths(),
+        target_session_id: "new-1",
+        source_session_id: "src-1",
+        source_uid: "uid-a",
+        target_uid: "uid-b",
+        ignore_aux: false,
+        copy_usage: false,
+        copy_interruptions: true,
+        body_latest_at: None,
+    })
+    .unwrap();
+    assert!(
+        matches!(outcome, DbCopyOutcome::Inserted { .. }),
+        "带快照列的行也必须能正常复制：{outcome:?}"
+    );
+
+    let conn = Connection::open(env.paths().workbuddy_db()).unwrap();
+    let (snapshot, binding, storage): (Option<String>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT buddy_snapshot_id, buddy_binding_json, artifact_storage FROM sessions WHERE id = 'new-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(snapshot, None, "副本不得指向源账号的快照");
+    assert_eq!(storage, None, "副本不得继承源账号的存储绑定");
+    assert_eq!(
+        binding.as_deref(),
+        Some("{\"bound\":true}"),
+        "buddy_binding_json 只是绑定描述，保持原值"
+    );
+
+    // 报告字段「快照未继承」：两列都有值，所以本次是 2。
+    assert_eq!(
+        count_snapshots_not_inherited(
+            &env.paths(),
+            &env.paths(),
+            "uid-a",
+            &["src-1".to_string()]
+        ),
+        2
+    );
+}
+
+/// 老库（没有 5.13 的快照列）→ 行为与改造前一致：照常复制，报告计 0。
+#[test]
+fn copy_without_snapshot_columns_behaves_as_before() {
+    let env = Env::new("snapshot-legacy");
+    {
+        let conn = Connection::open(env.paths().workbuddy_db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                title TEXT,
+                created_at INTEGER,
+                updated_at INTEGER,
+                deleted_at INTEGER
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, created_at, updated_at, deleted_at)
+             VALUES ('src-1', 'uid-a', '会话', 1000, 2000, NULL)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let outcome = insert_session_copy(CopyRowInput {
+        source_paths: &env.paths(),
+        target_paths: &env.paths(),
+        target_session_id: "new-1",
+        source_session_id: "src-1",
+        source_uid: "uid-a",
+        target_uid: "uid-b",
+        ignore_aux: false,
+        copy_usage: false,
+        copy_interruptions: true,
+        body_latest_at: None,
+    })
+    .unwrap();
+    assert!(matches!(outcome, DbCopyOutcome::Inserted { .. }));
+    assert_eq!(
+        count_snapshots_not_inherited(
+            &env.paths(),
+            &env.paths(),
+            "uid-a",
+            &["src-1".to_string()]
+        ),
+        0,
+        "老库没有快照列时不应声称丢了东西"
+    );
+}

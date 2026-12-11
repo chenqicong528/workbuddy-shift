@@ -476,6 +476,9 @@ pub(in crate::modules::session) fn insert_session_copy(
             },
             // 防御性处理：project_id 在跨账号复制后一定指向不存在的项目。
             "project_id" => rusqlite::types::Value::Null,
+            // 5.13 起的新列：指向本账号的快照/存储，副本无法证明归属，一律不带过去。
+            // `buddy_binding_json` 只是绑定描述（不指向外部行），保持原值。
+            "buddy_snapshot_id" | "artifact_storage" => rusqlite::types::Value::Null,
             // 创建时间保留源行原值：批量复制上百条历史会话后，若全部写成本次切号时刻，
             // 目标账号里所有副本都挤在同一分钟，按时间排序与统计全部失真。源值为 NULL
             // 时没有可保留的语义（旧库可能没写过），回退成本次时间戳，不写 NULL。
@@ -608,6 +611,56 @@ pub(in crate::modules::session) fn session_table_columns(
         .prepare("SELECT * FROM sessions LIMIT 0")
         .map_err(|e| e.to_string())?;
     Ok(stmt.column_names().iter().map(|s| s.to_string()).collect())
+}
+
+/// 5.13 起 `sessions` 里指向「本账号快照/存储」的列：跨账号副本无法证明归属，
+/// [`insert_session_copy`] 一律写 NULL（D14）。
+pub(in crate::modules::session) const NON_INHERITED_SNAPSHOT_COLUMNS: [&str; 2] =
+    ["buddy_snapshot_id", "artifact_storage"];
+
+/// 统计本次复制「没有继承」的账号快照列数（纯只读，供报告字段 `snapshotsNotInherited`）。
+///
+/// 只数**成功复制且有值**的列：源行本来就是 NULL 时没有东西可继承，不该报成一次丢失。
+/// 列不存在（旧库）自然计 0，与 [`insert_session_copy`] 的列交集口径一致。
+pub(in crate::modules::session) fn count_snapshots_not_inherited(
+    source_paths: &SessionPaths,
+    target_paths: &SessionPaths,
+    source_uid: &str,
+    copied_ids: &[String],
+) -> usize {
+    if copied_ids.is_empty() {
+        return 0;
+    }
+    let Some(conn) = open_db(&source_paths.workbuddy_db(), true) else {
+        return 0;
+    };
+    if !table_exists(&conn, "sessions") {
+        return 0;
+    }
+    let Some(target_conn) = open_db(&target_paths.workbuddy_db(), true) else {
+        return 0;
+    };
+    // 目标表有没有这些列，决定「到底有没有置 NULL」：老库没有该列时什么都不写。
+    let Ok(target_cols) = session_table_columns(&target_conn) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for column in NON_INHERITED_SNAPSHOT_COLUMNS {
+        if !column_exists(&conn, "sessions", column)
+            || !target_cols.iter().any(|name| name == column)
+        {
+            continue;
+        }
+        for id in copied_ids {
+            let sql = format!("SELECT {column} FROM sessions WHERE id = ?1 AND user_id = ?2");
+            if let Ok(Some(_)) = conn.query_row(&sql, rusqlite::params![id, source_uid], |row| {
+                row.get::<_, Option<String>>(0)
+            }) {
+                total += 1;
+            }
+        }
+    }
+    total
 }
 
 /// 写后校验：目标行必须存在、归属目标账号且未删除。

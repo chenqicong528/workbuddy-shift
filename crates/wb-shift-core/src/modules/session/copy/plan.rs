@@ -96,6 +96,8 @@ pub(in crate::modules::session) fn run_copy(
     };
 
     let mut copied: Vec<Value> = Vec::new();
+    // 成功复制的源会话 id：只用于统计「未继承的账号快照列」，不参与报告成败判定。
+    let mut copied_source_ids: Vec<String> = Vec::new();
     let mut already_linked: Vec<Value> = Vec::new();
     // 主动迁移成功项（issue #59）：与复制分开上报，前端才能说清"搬过去了"而不是"复制了"。
     let mut migrated: Vec<Value> = Vec::new();
@@ -166,6 +168,7 @@ pub(in crate::modules::session) fn run_copy(
                         });
                     }
                     copied.push(item);
+                    copied_source_ids.push(cid.clone());
                 }
                 Ok(CopyOutcome::AlreadyLinked {
                     session_id,
@@ -228,11 +231,16 @@ pub(in crate::modules::session) fn run_copy(
     // 本次请求之后仍存在未完成操作（含本次刚留下的）→ 必须提示恢复需求。
     let unfinished_after = session_link::pending_operations(target.paths, target.variant);
     let unusable = !recovery.is_clean() || !unfinished_after.is_empty();
+    // 5.13 的快照列在复制时一律置 NULL（见 `insert_session_copy`）：把「没继承几列」
+    // 作为纯增量字段随报告返回，前端与排障不必回读库。
+    let snapshots_not_inherited =
+        count_snapshots_not_inherited(source.paths, target.paths, &source.uid, &copied_source_ids);
     let mut report = json!({
         "sourceUid": &source.uid,
         "targetUid": &target.uid,
         "copied": copied,
         "alreadyLinked": already_linked,
+        "snapshotsNotInherited": snapshots_not_inherited,
     });
     // 只有本次真的迁移了才出现该字段（旧调用方看不到新字段，报告形状逐字兼容）。
     if !migrated.is_empty() {

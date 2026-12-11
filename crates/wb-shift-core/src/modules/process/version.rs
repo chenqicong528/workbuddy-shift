@@ -36,7 +36,7 @@ pub fn client_version(app_path: &Path) -> Option<String> {
     None
 }
 
-/// `install-manifest.json` 的候选位置（exe 目录 / `.app` 包内）。
+/// `install-manifest.json` 的候选位置（exe 目录 / `.app` 包内 / 5.13 的版本目录）。
 fn manifest_candidates(app_path: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if app_path.is_dir() {
@@ -46,6 +46,8 @@ fn manifest_candidates(app_path: &Path) -> Vec<PathBuf> {
     } else if let Some(parent) = app_path.parent() {
         roots.push(parent.to_path_buf());
     }
+    // 版本目录候选要按原顺序追加在**所有**传统候选之后，因此先把 roots 拷一份。
+    let versioned = versioned_manifests(&roots);
     roots
         .into_iter()
         .map(|root| root.join("resources").join("install-manifest.json"))
@@ -59,8 +61,59 @@ fn manifest_candidates(app_path: &Path) -> Vec<PathBuf> {
                     .join("install-manifest.json")
             }),
         )
+        .chain(versioned)
         .filter(|path| path.is_file())
         .collect()
+}
+
+/// `versions\<ver>\resources\install-manifest.json`（5.13 起的版本化安装布局）。
+///
+/// 5.13 改成「启动器 + `versions\<ver>\WorkBuddy-app.exe`」，清单跟着进了版本目录，
+/// 启动器旁已没有 `resources\`（ISS-07 实机对账）。目录名按版本号形态过滤后**从大到小**
+/// 试读，第一个读得到的生效；目录不存在或读不到时返回空，行为与改造前一致。
+fn versioned_manifests(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root.join("versions")) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        !name.is_empty()
+                            && name.chars().any(|c| c.is_ascii_digit())
+                            && name.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    })
+            })
+            .collect();
+        dirs.sort_by_key(|path| version_sort_key(path));
+        out.extend(
+            dirs.into_iter()
+                .rev()
+                .map(|dir| dir.join("resources").join("install-manifest.json")),
+        );
+    }
+    out
+}
+
+/// 版本目录名的**数值**排序键（`5.13.1` → `[5, 13, 1]`）。
+///
+/// 不能用目录名字典序：升级会留下旧版本目录，`5.9.0` 的字典序在 `5.13.1` 之后，
+/// 会先读到旧版清单而把客户端版本报小（真实目录里两代版本可以并存）。
+fn version_sort_key(path: &Path) -> Vec<u64> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            name.split('.')
+                .map(|part| part.parse().unwrap_or(0))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 从清单 JSON 取 `appVersion`；形态不符或读失败一律 `None`。
@@ -145,6 +198,42 @@ mod tests {
         let exe = dir.join("WorkBuddy.exe");
         std::fs::write(&exe, b"").expect("write exe placeholder");
         assert_eq!(client_version(&exe), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 5.13 的版本化安装布局：清单在 `versions\<ver>\resources\` 下，启动器旁没有 `resources\`。
+    #[test]
+    fn reads_app_version_from_versioned_install_layout() {
+        let dir = temp_dir("versioned");
+        let resources = dir.join("versions").join("9.9.9").join("resources");
+        std::fs::create_dir_all(&resources).expect("create versioned resources");
+        std::fs::write(
+            resources.join("install-manifest.json"),
+            r#"{"appVersion":"9.9.9"}"#,
+        )
+        .expect("write manifest");
+        let exe = dir.join("WorkBuddy.exe");
+        std::fs::write(&exe, b"").expect("write exe placeholder");
+        assert_eq!(client_version(&exe), Some("9.9.9".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多个版本目录并存时取**最大版本**（目录名字典序倒序的第一个可读清单）。
+    #[test]
+    fn prefers_the_highest_versioned_layout() {
+        let dir = temp_dir("versioned-max");
+        for version in ["5.13.1", "5.9.0"] {
+            let resources = dir.join("versions").join(version).join("resources");
+            std::fs::create_dir_all(&resources).expect("create versioned resources");
+            std::fs::write(
+                resources.join("install-manifest.json"),
+                format!(r#"{{"appVersion":"{version}"}}"#),
+            )
+            .expect("write manifest");
+        }
+        let exe = dir.join("WorkBuddy.exe");
+        std::fs::write(&exe, b"").expect("write exe placeholder");
+        assert_eq!(client_version(&exe), Some("5.13.1".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
