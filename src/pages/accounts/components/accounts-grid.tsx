@@ -16,6 +16,7 @@ import type { RenewalOwnershipController } from "../hooks/use-renewal-ownership"
 import { cardRenewalBadge, refreshAllowed, renewalCardPresentation } from "../renewal-ownership";
 import { CreditFailureNotice } from "./credit-failure-notice";
 import { RenewalNoticeBar } from "./renewal-notice-bar";
+import { COLUMN_MIN_WIDTH, distribute, useColumnCount } from "./use-column-count";
 
 function isWorkbuddyCurrent(account: AccountMeta, current: AppStatus["current"] | undefined): boolean {
   if (!current) return false;
@@ -149,6 +150,12 @@ export function AccountsGrid({
     page.ensureCredits,
   );
 
+  // ISS-06：按容器宽度分列（1~3 列）。分列后 DOM 为列优先（D12 已接受，详见 use-column-count）。
+  // 用 callback ref：加载态 / 空态 early return 时网格还没挂上，RefObject 挂不住观察器。
+  const [gridNodeRef, columnCount] = useColumnCount(
+    compact ? COLUMN_MIN_WIDTH.compact : COLUMN_MIN_WIDTH.regular,
+  );
+
   if (loading && visibleAccounts.length === 0) {
     return (
       <div className="flex items-center gap-2 py-16 text-sm text-muted-foreground">
@@ -192,113 +199,122 @@ export function AccountsGrid({
     <>
       {/* 多账号同时失败时只出一条聚合提示（Q17）：避免整页红色，卡片只留轻量角标。 */}
       <CreditFailureNotice />
-      <div className={cn("grid min-w-0 items-start gap-5", compact ? "grid-cols-[repeat(auto-fit,minmax(min(100%,300px),1fr))]" : "grid-cols-[repeat(auto-fit,minmax(min(100%,340px),1fr))]")}>
-      {/* 不再让同排卡片等高：compact 卡片没有底部操作栏，等高时内容短的那张会在卡片
-          内部留出一大片空白（2026-12-10 实机截图：完成安全交接后徽标消失，卡片变成空壳）。
-          自然高度带来的轻微参差比「空壳卡片」更可接受。 */}
-      {renderedAccounts.map((account) => {
-        /* 该账号的续期闸门结论：**只**看后端 allowed + 设备角色（见 refreshAllowed）。
-           为 false 时把 onRefresh 摘掉，卡片菜单里的「立即续期」随之禁用；
-           原因与恢复动作由卡片内的两种形态说明（都来自后端 owner 状态，ISS-08）：
-           信息态 → 标题行 chip，动作态 → 卡内提示条，二者互斥。 */
-        const renewalEntry = renewal.map.get(account.id);
-        const canRefresh = refreshAllowed(renewal.role, renewalEntry);
-        const renewalBadge = cardRenewalBadge(
-          renewal.role,
-          renewalEntry,
-          account.credentialKind,
-        );
-        const renewalPresentation = renewalCardPresentation(renewalBadge);
-        return (
-        /* 锚点容器（Q29）：账号总览页点一行会跳到 `/?focus=<id>`，账号页按这个 id 滚动定位。
-           包一层 div 而不是给 AccountCard 加 prop：卡片结构不动，`[&>article]:flex-1` 保证
-           article 仍撑满整格（同排卡片高度一致，与改造前一致）。 */
-        <div
-          key={account.id}
-          id={`account-${account.id}`}
-          style={{ contentVisibility: "auto", containIntrinsicSize: "auto 372px" }}
-          className={cn(
-            "flex min-w-0 flex-col scroll-mt-8",
-            // 定位高亮（Q29）：只在 `?focus=` 落地后的 2 秒内出现，`ring-offset-*` 让强调环
-            // 与卡片自己的描边分开，不改变卡片本身的任何状态色。
-            highlightAccountId === account.id &&
-              "rounded-[14px] ring-2 ring-primary ring-offset-2 ring-offset-background",
-          )}
-        >
-        <AccountCard
-          account={account}
-          compact={compact}
-          onDelete={page.onDelete}
-          onSwitch={page.setSwitchAccount}
-          onShowInfo={page.setInfoTarget}
-          onShowMark={page.setMarkTarget}
-          onCheckin={checkinAvailable ? page.onCheckin : undefined}
-          onRefresh={canRefresh ? page.onRefresh : undefined}
-          onRelogin={page.setReloginTarget}
-          todayCheckedIn={checkinMap[account.id]}
-          autoCheckinAllowed={checkinAvailable && autoCheckinSettled ? !excludedCheckinIds.has(account.id) : undefined}
-          travelStatus={autoTravelEnabled ? travelMap[account.id] : undefined}
-          rateLimits={rateLimitEnabled ? rateLimitMap[account.id] : undefined}
-          rateLimitBorrowed={rateLimitEnabled ? rateLimitBorrowedMap[account.id] : undefined}
-          credit={creditMap[account.id]}
-          creditLoading={creditLoadingMap[account.id]}
-          creditUpdatedAt={creditUpdatedAtMap[account.id]}
-          creditPriority={account.id === priorityAccountId}
-          // R9-07：信封账号的 chip 按「有效读取能力」显示，判据是这份全局配置。
-          credentialConfig={credentialConfig.config}
-          keepaliveConfig={keepaliveConfig}
-          // ISS-08：信息态 → 标题行 chip；动作态 → 卡内提示条（二者由同一个徽标分流，互斥）。
-          renewalStatus={renewalPresentation.status}
-          renewalNotice={
-            renewalPresentation.notice ? (
-              <RenewalNoticeBar
+      <div
+        ref={gridNodeRef}
+        className="grid min-w-0 items-start gap-5"
+        style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))` }}
+      >
+        {/* 不再让同排卡片等高：compact 卡片没有底部操作栏，等高时内容短的那张会在卡片
+            内部留出一大片空白（2026-12-10 实机截图：完成安全交接后徽标消失，卡片变成空壳）。
+            自然高度带来的轻微参差比「空壳卡片」更可接受。ISS-06 起改为列内独立堆叠：
+            每列一个 flex 容器，同行最高卡不再决定同列短卡下方的留白。 */}
+        {distribute(renderedAccounts, columnCount).map((column, columnIndex) => (
+          <div key={columnIndex} className="flex min-w-0 flex-col gap-5">
+            {column.map((account) => {
+              /* 该账号的续期闸门结论：**只**看后端 allowed + 设备角色（见 refreshAllowed）。
+                 为 false 时把 onRefresh 摘掉，卡片菜单里的「立即续期」随之禁用；
+                 原因与恢复动作由卡片内的两种形态说明（都来自后端 owner 状态，ISS-08）：
+                 信息态 → 标题行 chip，动作态 → 卡内提示条，二者互斥。 */
+              const renewalEntry = renewal.map.get(account.id);
+              const canRefresh = refreshAllowed(renewal.role, renewalEntry);
+              const renewalBadge = cardRenewalBadge(
+                renewal.role,
+                renewalEntry,
+                account.credentialKind,
+              );
+              const renewalPresentation = renewalCardPresentation(renewalBadge);
+              return (
+              /* 锚点容器（Q29）：账号总览页点一行会跳到 `/?focus=<id>`，账号页按这个 id 滚动定位。
+                 包一层 div 而不是给 AccountCard 加 prop：卡片结构不动，`[&>article]:flex-1` 保证
+                 article 仍撑满整格（同排卡片高度一致，与改造前一致）。 */
+              <div
+                key={account.id}
+                id={`account-${account.id}`}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 372px" }}
+                className={cn(
+                  "flex min-w-0 flex-col scroll-mt-8",
+                  // 定位高亮（Q29）：只在 `?focus=` 落地后的 2 秒内出现，`ring-offset-*` 让强调环
+                  // 与卡片自己的描边分开，不改变卡片本身的任何状态色。
+                  highlightAccountId === account.id &&
+                    "rounded-[14px] ring-2 ring-primary ring-offset-2 ring-offset-background",
+                )}
+              >
+              <AccountCard
                 account={account}
-                badge={renewalPresentation.notice}
-                claiming={renewal.claimingId === account.id}
-                onClaim={renewal.claim}
-                onRelogin={page.setReloginTarget}
-              />
-            ) : undefined
-          }
-          workbuddyActive={enabledTools.workbuddy && isWorkbuddyCurrent(account, current)}
-          codebuddyCliConfigured={codebuddyCli?.configured && !codebuddyCli.migrationRequired && !codebuddyCli.syncPending && !codebuddyCli.syncInProgress}
-          codebuddyCliActive={enabledTools.codebuddyCli && account.id === cliCurrentAccountId}
-          codebuddyCliBusy={codebuddyCliSwitchingId !== null}
-          onSwitchCodebuddyCli={page.onSwitchCodebuddyCli}
-          codebuddyCliLoading={codebuddyCliSwitchingId === account.id}
-          codebuddyCnIdeAvailable={Boolean(codebuddyCnIde?.installed)}
-          codebuddyCnIdeActive={enabledTools.codebuddyIde && account.id === cnIdeCurrentAccountId}
-          codebuddyCnIdeBusy={codebuddyIdeSwitchAccount !== null}
-          onSwitchCodebuddyCnIde={page.onSwitchCodebuddyCnIde}
-          vscodeExtInstalled={Boolean(vscodeExt?.installed)}
-          vscodeExtExtensionInstalled={Boolean(vscodeExt?.extensionInstalled)}
-          vscodeExtAvailable={Boolean(vscodeExt?.installed && vscodeExt?.extensionInstalled)}
-          vscodeExtActive={enabledTools.vscodeExt && account.id === vscodeExtCurrentAccountId}
-          vscodeExtBusy={vscodeSwitchAccount !== null}
-          onSwitchVscodeExt={page.setVscodeSwitchAccount}
-          jetbrainsInstalled={Boolean(jetbrains?.installed)}
-          jetbrainsPluginInstalled={Boolean(jetbrains?.pluginInstalled)}
-          jetbrainsAvailable={Boolean(jetbrains?.installed && jetbrains?.pluginInstalled)}
-          jetbrainsActive={enabledTools.jetbrains && account.id === jetbrainsCurrentAccountId}
-          jetbrainsBusy={jetbrainsSwitchTarget !== null}
-          onSwitchJetbrains={page.setJetbrainsSwitchTarget}
-          enabledTools={enabledTools}
-          featuresDisabled={false}
-          decryptWriteHint={
-            decryptHintAccount?.id === account.id ? (
-              <DecryptWriteHint
-                accountName={displayName(account)}
                 compact={compact}
-                busy={credentialConfig.saving}
-                onEnable={credentialConfig.enableWriteDecrypt}
-                onDismiss={credentialConfig.dismissFirstPrompt}
+                onDelete={page.onDelete}
+                onSwitch={page.setSwitchAccount}
+                onShowInfo={page.setInfoTarget}
+                onShowMark={page.setMarkTarget}
+                onCheckin={checkinAvailable ? page.onCheckin : undefined}
+                onRefresh={canRefresh ? page.onRefresh : undefined}
+                onRelogin={page.setReloginTarget}
+                todayCheckedIn={checkinMap[account.id]}
+                autoCheckinAllowed={checkinAvailable && autoCheckinSettled ? !excludedCheckinIds.has(account.id) : undefined}
+                travelStatus={autoTravelEnabled ? travelMap[account.id] : undefined}
+                rateLimits={rateLimitEnabled ? rateLimitMap[account.id] : undefined}
+                rateLimitBorrowed={rateLimitEnabled ? rateLimitBorrowedMap[account.id] : undefined}
+                credit={creditMap[account.id]}
+                creditLoading={creditLoadingMap[account.id]}
+                creditUpdatedAt={creditUpdatedAtMap[account.id]}
+                creditPriority={account.id === priorityAccountId}
+                // R9-07：信封账号的 chip 按「有效读取能力」显示，判据是这份全局配置。
+                credentialConfig={credentialConfig.config}
+                keepaliveConfig={keepaliveConfig}
+                // ISS-08：信息态 → 标题行 chip；动作态 → 卡内提示条（二者由同一个徽标分流，互斥）。
+                renewalStatus={renewalPresentation.status}
+                renewalNotice={
+                  renewalPresentation.notice ? (
+                    <RenewalNoticeBar
+                      account={account}
+                      badge={renewalPresentation.notice}
+                      claiming={renewal.claimingId === account.id}
+                      onClaim={renewal.claim}
+                      onRelogin={page.setReloginTarget}
+                    />
+                  ) : undefined
+                }
+                workbuddyActive={enabledTools.workbuddy && isWorkbuddyCurrent(account, current)}
+                codebuddyCliConfigured={codebuddyCli?.configured && !codebuddyCli.migrationRequired && !codebuddyCli.syncPending && !codebuddyCli.syncInProgress}
+                codebuddyCliActive={enabledTools.codebuddyCli && account.id === cliCurrentAccountId}
+                codebuddyCliBusy={codebuddyCliSwitchingId !== null}
+                onSwitchCodebuddyCli={page.onSwitchCodebuddyCli}
+                codebuddyCliLoading={codebuddyCliSwitchingId === account.id}
+                codebuddyCnIdeAvailable={Boolean(codebuddyCnIde?.installed)}
+                codebuddyCnIdeActive={enabledTools.codebuddyIde && account.id === cnIdeCurrentAccountId}
+                codebuddyCnIdeBusy={codebuddyIdeSwitchAccount !== null}
+                onSwitchCodebuddyCnIde={page.onSwitchCodebuddyCnIde}
+                vscodeExtInstalled={Boolean(vscodeExt?.installed)}
+                vscodeExtExtensionInstalled={Boolean(vscodeExt?.extensionInstalled)}
+                vscodeExtAvailable={Boolean(vscodeExt?.installed && vscodeExt?.extensionInstalled)}
+                vscodeExtActive={enabledTools.vscodeExt && account.id === vscodeExtCurrentAccountId}
+                vscodeExtBusy={vscodeSwitchAccount !== null}
+                onSwitchVscodeExt={page.setVscodeSwitchAccount}
+                jetbrainsInstalled={Boolean(jetbrains?.installed)}
+                jetbrainsPluginInstalled={Boolean(jetbrains?.pluginInstalled)}
+                jetbrainsAvailable={Boolean(jetbrains?.installed && jetbrains?.pluginInstalled)}
+                jetbrainsActive={enabledTools.jetbrains && account.id === jetbrainsCurrentAccountId}
+                jetbrainsBusy={jetbrainsSwitchTarget !== null}
+                onSwitchJetbrains={page.setJetbrainsSwitchTarget}
+                enabledTools={enabledTools}
+                featuresDisabled={false}
+                decryptWriteHint={
+                  decryptHintAccount?.id === account.id ? (
+                    <DecryptWriteHint
+                      accountName={displayName(account)}
+                      compact={compact}
+                      busy={credentialConfig.saving}
+                      onEnable={credentialConfig.enableWriteDecrypt}
+                      onDismiss={credentialConfig.dismissFirstPrompt}
+                    />
+                  ) : undefined
+                }
               />
-            ) : undefined
-          }
-        />
-        </div>
-        );
-      })}
+              </div>
+              );
+            })}
+          </div>
+        ))}
       </div>
       {hasMore ? (
         <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" data-accounts-sentinel />
