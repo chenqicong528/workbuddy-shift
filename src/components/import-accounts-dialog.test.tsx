@@ -1,9 +1,22 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { ImportProbeResult } from "@/lib/types";
+import type { ImportPreviewAccount, ImportProbeResult } from "@/lib/types";
 
-import { ImportProbeReport, importAccountsArgs, probeCounts } from "./import-accounts-dialog";
+import {
+  EmptyImportNotice,
+  ImportErrorAlert,
+  describeImportProgress,
+  describeImportShape,
+  previewSummary,
+  readFailureMessage,
+} from "./import-accounts-dialog-feedback";
+import {
+  ImportProbeReport,
+  importAccountsArgs,
+  previewLabel,
+  probeCounts,
+} from "./import-accounts-dialog";
 
 /**
  * Q25 的「结果明确提示」这一段。
@@ -127,5 +140,62 @@ describe("导入实参装配（跳过有效性检查）", () => {
     expect(text).toBe('{"a":1}');
     expect(indexes).toEqual([1]);
     expect(skip).toBe(false);
+  });
+});
+
+describe("导入弹窗静默分支（ISS-04）", () => {
+  it("读取失败：错误文案带读取失败前缀与占用提示，并落在错误 Alert 上", () => {
+    expect(readFailureMessage("文件被其它程序占用")).toBe(
+      "文件读取失败：文件被其它程序占用，请确认文件未被其它程序占用",
+    );
+    const html = renderToStaticMarkup(
+      <ImportErrorAlert message="文件读取失败：文件被其它程序占用，请确认文件未被其它程序占用" />,
+    );
+    expect(html).toContain("文件读取失败");
+    expect(html).toContain("请确认文件未被其它程序占用");
+  });
+
+  it("非法 JSON：诊断行识别为非 JSON；解析失败走同一错误 Alert 展示后端文案", () => {
+    expect(describeImportShape("{ 不是合法 JSON")).toBe("非 JSON");
+    const html = renderToStaticMarkup(
+      <ImportErrorAlert message="文件内容应为 JSON 数组（账号列表）" />,
+    );
+    expect(html).toContain("文件内容应为 JSON 数组");
+  });
+
+  it("0 条：空结果标题、三条原因与旧版导出引导全部可见", () => {
+    const html = renderToStaticMarkup(<EmptyImportNotice />);
+    expect(html).toContain("这个文件里没有可导入的账号");
+    expect(html).toContain("不是账号导出文件");
+    expect(html).toContain("账号列表为空");
+    expect(html).toContain("全部被识别为第三方加密池密文");
+    expect(html).toContain(
+      "旧版工作流导出文件不支持导入，请用 OAuth 重新登录，或从官方客户端只读接回。",
+    );
+  });
+
+  it("正常 N 条：计数行与账号展示名可见", () => {
+    expect(previewSummary(3, 2)).toBe("共 3 个账号，已选 2 个");
+    const account: ImportPreviewAccount = {
+      index: 0,
+      uid: "u-1",
+      nickname: "测试账号",
+      email: "a@example.com",
+      hasToken: true,
+      encrypted: false,
+    };
+    expect(previewLabel(account)).toBe("测试账号");
+  });
+
+  it("诊断行解析中显示「读取中…」，解析完成后再给形状", () => {
+    expect(describeImportProgress("", true)).toBe("读取中…");
+    expect(describeImportProgress("[]", false)).toBe("array(0)");
+  });
+
+  it("诊断行形状：数组 / 对象键 / 其它类型 / 空文本", () => {
+    expect(describeImportShape("[]")).toBe("array(0)");
+    expect(describeImportShape('{"accounts": [1], "uid": "u"}')).toBe("对象键: accounts, uid");
+    expect(describeImportShape("123")).toBe("number");
+    expect(describeImportShape("   ")).toBe("空文件");
   });
 });

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FileUp, Loader2 } from "lucide-react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +15,14 @@ import * as api from "@/lib/api";
 import { DEFAULT_VARIANT, variantLabel } from "@/lib/variant";
 import type { ImportPreviewAccount, ImportProbeResult, ImportResult, WbVariant } from "@/lib/types";
 
+import {
+  describeImportProgress,
+  EmptyImportNotice,
+  ImportErrorAlert,
+  previewSummary,
+  readFailureMessage,
+} from "./import-accounts-dialog-feedback";
+
 /**
  * 探活结论区一次最多渲染多少条。
  *
@@ -23,6 +30,12 @@ import type { ImportPreviewAccount, ImportProbeResult, ImportResult, WbVariant }
  * 「显示全部 N 条」按钮，用户要排查时再展开。
  */
 const PROBE_LIST_LIMIT = 20;
+
+/**
+ * 文件读取超时阈值：`readAsText` 在文件被占用、OneDrive / 网络位置占位时可能一直不回调，
+ * 挂 15 秒后主动 `abort()`，落到与 `onerror` 同一套错误分支。
+ */
+const IMPORT_READ_TIMEOUT_MS = 15_000;
 
 interface Props {
   open: boolean;
@@ -42,7 +55,7 @@ interface Props {
  * 导入预览账号展示名（脱敏展示：昵称/邮箱/uid）。
  * 只接受字符串：旧后端可能把信封对象透传进来，渲染对象会触发 React error #31（白屏）。
  */
-function previewLabel(a: ImportPreviewAccount): string {
+export function previewLabel(a: ImportPreviewAccount): string {
   const asLabel = (v: unknown) => (typeof v === "string" ? v : "");
   return asLabel(a.nickname) || asLabel(a.email) || asLabel(a.uid) || `第 ${a.index + 1} 项`;
 }
@@ -185,6 +198,7 @@ export function ImportAccountsDialog({
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
+  const [fileSize, setFileSize] = useState(0);
   const [fileText, setFileText] = useState("");
   const [preview, setPreview] = useState<ImportPreviewAccount[]>([]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -195,10 +209,21 @@ export function ImportAccountsDialog({
   const [skipProbe, setSkipProbe] = useState(false);
   /** 导入结果（含逐账号探活结论）；非空即「已导入，等待用户看完再关窗」。 */
   const [result, setResult] = useState<(ImportResult & { encrypted: number }) | null>(null);
+  /** 读取超时定时器句柄；`onload` / `onerror` / `onabort` / 卸载时统一清理。 */
+  const readTimerRef = useRef<number | null>(null);
+
+  const clearReadTimer = () => {
+    if (readTimerRef.current !== null) {
+      window.clearTimeout(readTimerRef.current);
+      readTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     if (open) {
+      clearReadTimer();
       setFileName("");
+      setFileSize(0);
       setFileText("");
       setPreview([]);
       setSelected(new Set());
@@ -210,6 +235,9 @@ export function ImportAccountsDialog({
     }
   }, [open]);
 
+  // 卸载时兜底清理超时定时器，避免组件销毁后回调碰已卸载状态。
+  useEffect(() => () => clearReadTimer(), []);
+
   function chooseFile() {
     fileInputRef.current?.click();
   }
@@ -219,13 +247,29 @@ export function ImportAccountsDialog({
     // 清空 value，允许再次选择同一文件
     e.target.value = "";
     if (!file) return;
+
+    // 先把文件名与解析态摆到界面上：reader 回调迟迟不来时（文件被占用 / 网络占位），
+    // 用户至少能看到「选到了哪个文件、正在解析」，不会像旧版本那样整窗静默。
+    setFileName(file.name);
+    setFileSize(file.size);
+    setFileText("");
+    setPreview([]);
+    setSelected(new Set());
+    setError("");
+    setParsing(true);
+
     const reader = new FileReader();
+    const fail = (reason: string) => {
+      clearReadTimer();
+      setParsing(false);
+      setError(readFailureMessage(reason));
+    };
+    reader.onerror = () => fail(reader.error?.message ?? "读取出错");
+    reader.onabort = () => fail("读取超时或被中止");
     reader.onload = () => {
+      clearReadTimer();
       const text = String(reader.result ?? "");
-      setFileName(file.name);
       setFileText(text);
-      setParsing(true);
-      setError("");
       api
         .previewImportAccounts(text)
         .then((res) => {
@@ -239,6 +283,7 @@ export function ImportAccountsDialog({
         })
         .finally(() => setParsing(false));
     };
+    readTimerRef.current = window.setTimeout(() => reader.abort(), IMPORT_READ_TIMEOUT_MS);
     reader.readAsText(file);
   }
 
@@ -307,8 +352,13 @@ export function ImportAccountsDialog({
             <FileUp />
             选择文件
           </Button>
-          {fileName && <span className="truncate text-xs text-muted-foreground">{fileName}</span>}
         </div>
+
+        {fileName && (
+          <p className="truncate text-xs text-muted-foreground">
+            {fileName} · {fileSize} B · {describeImportProgress(fileText, parsing)}
+          </p>
+        )}
 
         {parsing && (
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
@@ -320,7 +370,7 @@ export function ImportAccountsDialog({
           <>
             <div className="flex items-center justify-between text-sm">
               <span className="text-muted-foreground">
-                共 {preview.length} 个账号，已选 {selected.size} 个
+                {previewSummary(preview.length, selected.size)}
               </span>
               <button type="button" className="cursor-pointer text-primary hover:underline" onClick={toggleAll}>
                 {allSelected ? "取消全选" : "全选"}
@@ -375,13 +425,11 @@ export function ImportAccountsDialog({
           </>
         )}
 
+        {!result && !parsing && !error && fileName && preview.length === 0 && <EmptyImportNotice />}
+
         {result && <ImportProbeReport probes={result.probes ?? []} />}
 
-        {error && (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+        {error && <ImportErrorAlert message={error} />}
 
         <DialogFooter>
           {result ? (
