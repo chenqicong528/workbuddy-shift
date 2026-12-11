@@ -68,14 +68,21 @@ export function keepaliveButtonState(input: KeepaliveButtonInput): KeepaliveButt
 /**
  * 刷新按钮的文案（R14 T17）：国内版会顺带签到，写「签到并刷新」才对得上实际行为；
  * 国际版没有签到接口，保持「刷新积分」。两档的成功提示标题同步。
+ *
+ * `refreshOnlyLabel` 是国内版次级动作「仅刷新积分」的菜单文案；国际版没有签到接口，
+ * 该项不渲染，留空串占位。
  */
 export function refreshActionCopy(variant: "cn" | "ai"): {
   visibleLabel: string;
   successTitle: string;
+  refreshOnlyLabel: string;
+  creditsDoneTitle: string;
 } {
+  // 积分先回来就提示一条；两档文案一致，避免在 hook 里硬编码第二份。
+  const creditsDoneTitle = "积分已刷新";
   return variant === "cn"
-    ? { visibleLabel: "签到并刷新", successTitle: "已签到并刷新" }
-    : { visibleLabel: "刷新积分", successTitle: "积分已刷新" };
+    ? { visibleLabel: "签到并刷新", successTitle: "已签到并刷新", refreshOnlyLabel: "仅刷新积分", creditsDoneTitle }
+    : { visibleLabel: "刷新积分", successTitle: "积分已刷新", refreshOnlyLabel: "", creditsDoneTitle };
 }
 
 /**

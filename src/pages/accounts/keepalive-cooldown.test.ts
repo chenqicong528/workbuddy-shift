@@ -84,17 +84,21 @@ describe("clickCooldownSeconds：毫秒常量 → 秒状态", () => {
 });
 
 describe("refreshActionCopy：刷新按钮的两档文案", () => {
-  it("国内版：签到并刷新 / 已签到并刷新", () => {
+  it("国内版：签到并刷新 / 已签到并刷新 / 仅刷新积分 / 积分已刷新", () => {
     expect(refreshActionCopy("cn")).toEqual({
       visibleLabel: "签到并刷新",
       successTitle: "已签到并刷新",
+      refreshOnlyLabel: "仅刷新积分",
+      creditsDoneTitle: "积分已刷新",
     });
   });
 
-  it("国际版：刷新积分 / 积分已刷新", () => {
+  it("国际版：刷新积分 / 积分已刷新，无次级动作文案", () => {
     expect(refreshActionCopy("ai")).toEqual({
       visibleLabel: "刷新积分",
       successTitle: "积分已刷新",
+      refreshOnlyLabel: "",
+      creditsDoneTitle: "积分已刷新",
     });
   });
 });

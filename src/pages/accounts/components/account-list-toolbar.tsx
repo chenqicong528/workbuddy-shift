@@ -19,6 +19,7 @@ import type { WbVariant } from "@/lib/types";
 
 import { clickCooldownSeconds, keepaliveButtonState, refreshActionCopy } from "../keepalive-cooldown";
 import { type SortKey, type SortState } from "../ordering";
+import { RefreshOnlyMenu } from "./refresh-only-menu";
 
 interface Props {
   /** 当前档位：国内版「签到并刷新」/ 国际版「刷新积分」（R14 T17）。 */
@@ -33,6 +34,10 @@ interface Props {
   /** 没有任何可见账号时禁用刷新。 */
   refreshDisabled: boolean;
   refreshLabel: string;
+  /** 积分正在刷新（`refreshingCredits`）：「仅刷新积分」据此置灰，不看签到忙态。 */
+  creditsRefreshing: boolean;
+  /** 点次级菜单「仅刷新积分」（仅国内版渲染该入口）。 */
+  onRefreshOnly: () => void;
   demoMode: boolean;
   onRefresh: () => void;
   keepaliveBusy: boolean;
@@ -127,6 +132,8 @@ export function AccountListToolbar({
   busy,
   refreshDisabled,
   refreshLabel,
+  creditsRefreshing,
+  onRefreshOnly,
   demoMode,
   onRefresh,
   keepaliveBusy,
@@ -470,6 +477,18 @@ export function AccountListToolbar({
                   : "刷新积分与到期情况；国际版没有签到接口，不会签到"}
             </TooltipContent>
           </Tooltip>
+          {/*
+            「仅刷新积分」次级动作（ISS-05，issue #95）：仅国内版出现；独立小箭头按钮，
+            不是 split button —— 窄屏只多一个图标位。菜单项不触发签到，忙态只看积分在途，
+            签到整轮进行中这个入口仍然可点（判据在 `RefreshOnlyMenu`，那里有详细说明）。
+          */}
+          {variant === "cn" && (
+            <RefreshOnlyMenu
+              variant={variant}
+              disabled={refreshDisabled || creditsRefreshing}
+              onSelect={onRefreshOnly}
+            />
+          )}
         </div>
       </TooltipProvider>
     </div>

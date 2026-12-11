@@ -362,6 +362,8 @@ export default function AccountsPage() {
               busy={page.refreshingCredits || page.checkinAllRunning}
               refreshDisabled={page.visibleAccounts.length === 0}
               refreshLabel={page.refreshCreditsLabel}
+              creditsRefreshing={page.refreshingCredits}
+              onRefreshOnly={() => void page.onRefreshCreditsOnly()}
               keepaliveBusy={keepaliveNow.state.running}
               keepaliveDisabled={page.visibleAccounts.length === 0 || renewalGate.disabled}
               keepaliveBlockedReason={

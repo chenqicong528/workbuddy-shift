@@ -17,6 +17,7 @@ import {
 import { useAccountsStore } from "@/stores/accounts";
 
 import { applyFrozenOrder, DEFAULT_SORT, isCreditReadyDependent, nextSortState, parseSort, serializeSort, shouldFreezeOrder, sortAccounts, type SortKey, type SortState } from "../ordering";
+import { refreshActionCopy } from "../keepalive-cooldown";
 import { refreshAfterCredentialWrite, refreshWroteCredentials } from "../credential-refresh";
 import { applyOAuthLoginSuccess } from "../oauth-login-success";
 import { useClientOpen } from "./use-client-open";
@@ -352,7 +353,7 @@ export function useAccountsPage() {
     const ids = visibleAccounts.map((account) => account.id);
     let summary = "";
     let notify = toast.success;
-    let title = checkinAvailable ? "已签到并刷新" : "积分已刷新";
+    let title = refreshActionCopy(effectiveVariant ?? "cn").successTitle;
     // 积分刷新**立刻发起、不等签到**：签到整轮可能跑几十秒（逐账号打接口 + 401 重试），
     // 串行等它跑完再发积分请求，卡片会先整页无反应、最后才一起变（`credit-section.tsx`
     // 的逐张回显只在 `refreshCredits` 开始之后才生效）。并行发起后，卡片先回来的先换。
@@ -412,11 +413,28 @@ export function useAccountsPage() {
         }
       }
       await creditsRun;
+      // 积分先回来就先提示，不等签到整轮跑完（issue #95）；签到结果单独再给一条。
+      toast.success(refreshActionCopy(effectiveVariant ?? "cn").creditsDoneTitle);
       if (autoTravelEnabled) await loadTravelMap(ids);
       notify(title, { description: summary || undefined });
     } finally {
       setCheckinAllRunning(false);
     }
+  }
+
+  /**
+   * 仅刷新积分（ISS-05，issue #95）：只刷本档位可见账号的积分，**不**调 `checkinAll`、
+   * 也不改 `checkinAllRunning`。`refreshCredits` 自带在途去重与序号保护，重复点击安全；
+   * 签到整轮进行中这个入口仍然可点。
+   */
+  async function onRefreshCreditsOnly() {
+    if (!visibleAccounts.length || refreshingCredits) return;
+    const ids = visibleAccounts.map((account) => account.id);
+    const creditsRun = refreshCredits(ids);
+    creditsRun.catch(() => {});
+    await creditsRun;
+    if (autoTravelEnabled) await loadTravelMap(ids);
+    toast.success(refreshActionCopy(effectiveVariant ?? "cn").creditsDoneTitle);
   }
 
   function onSwitchCodebuddyCli(account: AccountMeta) {
@@ -624,6 +642,8 @@ export function useAccountsPage() {
     onCheckin,
     onRefresh,
     onRefreshCredits,
+    /** 仅刷新积分：不触发签到、不改动签到忙态（ISS-05）。 */
+    onRefreshCreditsOnly,
     /**
      * 单账号积分刷新（Q18）：账号信息弹窗的「刷新积分」快捷动作。
      *
