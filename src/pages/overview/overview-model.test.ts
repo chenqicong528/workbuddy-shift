@@ -118,6 +118,7 @@ describe("A 到期与续期", () => {
     expect(row.severity).toBe("revoked");
     expect(row.suggestion?.tone).toBe("danger");
     expect(row.suggestion?.text).toContain("自动续期已停止");
+    expect(row.needsAction).toBe(true);
   });
 
   it("#4 建议行同时给出「自动重试已停」这个根因（规格 §4 原句）", () => {
@@ -251,6 +252,7 @@ describe("C 官方客户端", () => {
     expect(badgeTexts(row)).toEqual(["官方客户端在用", "自动续期暂停"]);
     expect(row.badges[0].tone).toBe("info");
     expect(row.suggestion?.text).toBe("官方会自己续；别在这时手动续（会互相作废）。");
+    expect(row.needsAction).toBe(false);
   });
 
   it("#13 保活关闭时只说「当前在用」，不说「暂停」", () => {
@@ -260,12 +262,14 @@ describe("C 官方客户端", () => {
     });
     expect(badgeTexts(row)).toContain("当前在用");
     expect(badgeTexts(row)).not.toContain("自动续期暂停");
+    expect(row.needsAction).toBe(false);
   });
 
   it("#14 读不到官方凭据：灰徽标 + 「稍后自动再试」", () => {
     const row = buildOverviewRow(account("n", { refreshOutcome: "skipped_live_unreadable" }), credit(), undefined, NOW);
     expect(badgeTexts(row)).toContain("读不到官方凭据");
     expect(row.suggestion?.text).toBe("稍后自动再试，不用管。");
+    expect(row.needsAction).toBe(false);
   });
 
   it("#12 refresh_outcome=active_client：即使 AppStatus 未知也说「官方客户端在用」", () => {
@@ -279,6 +283,7 @@ describe("C 官方客户端", () => {
     expect(badgeTexts(row)).toEqual(["官方客户端在用", "自动续期暂停"]);
     expect(row.severity).toBe("official");
     expect(row.suggestion?.text).toContain("官方会自己续");
+    expect(row.needsAction).toBe(false);
   });
 
   it("#12 + #13 同时命中：不重复上屏同一句「官方客户端在用」", () => {
@@ -289,6 +294,7 @@ describe("C 官方客户端", () => {
     const texts = badgeTexts(row);
     expect(texts.filter((text) => text === "官方客户端在用")).toHaveLength(1);
     expect(texts).toEqual(["官方客户端在用", "自动续期暂停", "当前在用"]);
+    expect(row.needsAction).toBe(false);
   });
 });
 
@@ -407,6 +413,7 @@ describe("E 保活策略", () => {
     expect(row.severity).toBe("keepalive");
     expect(row.expiryTone).toBe("normal");
     expect(row.suggestion?.action?.href).toBe("/settings#settings-keepalive");
+    expect(row.needsAction).toBe(true);
   });
 
   it("#22 已排除：说明单账号「立即续期」仍可用", () => {
@@ -416,6 +423,7 @@ describe("E 保活策略", () => {
     });
     expect(badgeTexts(row)).toEqual(["已排除（不参与后台续期）"]);
     expect(row.suggestion?.text).toContain("「立即续期」仍可用");
+    expect(row.needsAction).toBe(false);
   });
 
   it("#23 仅临期续期：灰徽标「到期才续」，不给闲置提醒", () => {
@@ -425,6 +433,7 @@ describe("E 保活策略", () => {
     });
     expect(badgeTexts(row)).toEqual(["到期才续"]);
     expect(row.suggestion).toBeNull();
+    expect(row.needsAction).toBe(false);
   });
 });
 

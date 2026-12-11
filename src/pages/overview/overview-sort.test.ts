@@ -112,7 +112,7 @@ describe("筛选：4 个按钮", () => {
     expect(OVERVIEW_FILTER_LABELS.ai).toBe("国际版");
   });
 
-  it("「只看要处理的」保留所有非正常态（含积分异常）", () => {
+  it("「只看要处理的」保留需要动作的非正常态（含积分异常）", () => {
     expect(isAttentionRow(healthy)).toBe(false);
     expect(filterOverviewRows([healthy, relogin, creditIssue], "attention").map((item) => item.id)).toEqual([
       "relogin",
@@ -139,6 +139,38 @@ describe("分组：需要处理 / 状态正常", () => {
     const groups = groupOverviewRows(rows);
     expect(groups.attention.map((item) => item.id)).toEqual(["a", "c"]);
     expect(groups.normal.map((item) => item.id)).toEqual(["b"]);
+  });
+});
+
+describe("ISS-09：official / 用户已定策略不计入需要处理", () => {
+  it("分组：official 行与已定策略的保活子档落到状态正常组", () => {
+    const rows = [
+      row("a", { severity: "revoked", needsAction: true }),
+      row("o", { severity: "official", needsAction: false }),
+      row("k", { severity: "keepalive", needsAction: false }),
+    ];
+    const groups = groupOverviewRows(rows);
+    expect(groups.attention.map((item) => item.id)).toEqual(["a"]);
+    expect(groups.normal.map((item) => item.id)).toEqual(["o", "k"]);
+  });
+
+  it("汇总：official / 已定策略的保活子档不计入 needsAction", () => {
+    const summary = summarizeOverview([
+      row("r", { severity: "revoked", needsAction: true }),
+      row("o", { severity: "official", needsAction: false }),
+      row("x", { severity: "keepalive", needsAction: false }),
+    ]);
+    expect(summary.needsAction).toBe(1);
+  });
+
+  it("筛选：「只看要处理的」不命中 official 行", () => {
+    const official = row("o", { severity: "official", needsAction: false });
+    expect(isAttentionRow(official)).toBe(false);
+    expect(
+      filterOverviewRows([row("r", { severity: "revoked", needsAction: true }), official], "attention").map(
+        (item) => item.id,
+      ),
+    ).toEqual(["r"]);
   });
 });
 

@@ -127,9 +127,9 @@ export const OVERVIEW_FILTER_LABELS: Readonly<Record<OverviewFilter, string>> = 
   ai: "国际版",
 };
 
-/** 「只看要处理的」= 严重度不是 `normal`（含信封需开解密、保活关闭 / 排除、积分异常）。 */
+/** 「只看要处理的」= 行上需要用户动作（`needsAction`，判据见 `overview-status` 文件头 D17 / D18）。 */
 export function isAttentionRow(row: OverviewRow): boolean {
-  return row.severity !== "normal";
+  return row.needsAction;
 }
 
 /** 按筛选条件过滤（`all` 复制一份，避免调用方误改原数组）。 */
@@ -185,7 +185,7 @@ export interface OverviewSummary {
   expiring7Days: number;
   /** 积分查询失败（有失败记录 / 上次结果是失败）。 */
   creditAbnormal: number;
-  /** 需要处理的账号数（含凭据 / 保活 / 官方客户端占用等所有非正常态）。 */
+  /** 需要用户动作的账号数（`needsAction`；official 档与用户已定策略的保活子档不计入）。 */
   needsAction: number;
 }
 

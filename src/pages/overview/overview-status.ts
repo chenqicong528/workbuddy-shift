@@ -25,6 +25,19 @@
  * - 积分失败分级复用 `lib/api/credit-failure`（store 已归过一次档，这里只读结论）；
  * - 信封解密的两个开关来自 `CredentialConfig`（`decryptReadOnly` / `platformProbe`）。
  *
+ * # 「是否需要处理」的判据（D17 / D18）
+ *
+ * 分组判据是**是否需要用户动作**，不是「严重度 ≠ normal」：
+ *
+ * - `official` 档（`officialInUse` / `liveUnreadable` / `activeClient`）是本机不管、
+ *   客户端在管的现场，建议行本身就是「不用管」，一律不进待处理；
+ * - `keepalive` 档**不整档排除**：`keepaliveDays <= 0`（该去设置开保活）必须留在待处理；
+ *   但 `excluded === true`（用户在设置里主动排除）与 `onlyWhenDue === true`（仅临期续期）
+ *   是用户已经定下来的保活策略，不需要再做动作，归入无需处理。
+ *
+ * 徽标 / 圆点 / 建议行 / 排序（`SEVERITY_RANK`）都不按这份判据走：官方在用的行仍带蓝色
+ * 徽标与「官方会自己续…」建议行，只是落到「状态正常」组。
+ *
  * # 数据缺口（明确标注，不伪造）
  *
  * `refresh-audit.jsonl` 只记 7 个 outcome，没有 `active_client` / `at_rest` /
@@ -49,7 +62,7 @@ export interface OverviewBadge {
   title: string | null;
 }
 
-/** 行严重度：`normal` 之外一律进「需要处理」组。 */
+/** 行严重度：只决定徽标 / 排序优先级，不直接决定「是否需要处理」（见文件头 D17 / D18）。 */
 export type OverviewSeverity =
   | "revoked"
   | "relogin"
@@ -156,7 +169,7 @@ export interface RowStatus {
   badges: OverviewBadge[];
   /** 建议行；`null` = 正常组不占这一行 / 该状态刻意不给建议。 */
   suggestion: OverviewSuggestion | null;
-  /** 是否需要处理（进「需要处理」组、被「只看要处理的」筛选命中）。 */
+  /** 是否需要用户动作（进「需要处理」组、被「只看要处理的」筛选命中）；判据见文件头 D17 / D18。 */
   needsAction: boolean;
 }
 
@@ -457,6 +470,11 @@ export function evaluateStatus(facts: StatusFacts): RowStatus {
     severity,
     badges,
     suggestion: suggestionOf(severity, facts),
-    needsAction: severity !== "normal",
+    // 判据 = 是否需要用户动作（D17 / D18）：official 档与「用户已定策略」的保活子档不进待处理，
+    // 保活关闭（keepaliveDays <= 0）仍需动作。徽标 / 建议行 / 排序不受此判据影响。
+    needsAction:
+      severity !== "normal" &&
+      severity !== "official" &&
+      !(severity === "keepalive" && (facts.excluded === true || facts.onlyWhenDue === true)),
   };
 }
