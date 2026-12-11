@@ -101,22 +101,15 @@ pub(crate) fn snapshot_rows_for_images(images: &[String]) -> Vec<WindowsProcessR
         Ok(rows) => rows,
         Err(_) => return Vec::new(),
     };
+    // 映像名按**主体**比较（只去 `.exe`、忽略大小写）。旧实现用 `rsplit('.')` 取「主体」，
+    // 实际拿到的是扩展名 —— 任何 `*.exe` 都会与 `chrome.exe` / `node.exe` 命中，候选集
+    // 变成全系统进程（issue #99：CLI 一个都没开也报 `SHIFT-CLI-PROCESS-UNKNOWN`）。
     rows.into_iter()
         .filter(|row| {
-            let stem = row
-                .name
-                .rsplit('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            images.iter().any(|image| {
-                let want_stem = image
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                stem == want_stem || row.name.eq_ignore_ascii_case(image)
-            })
+            let stem = image_stem(&row.name);
+            images
+                .iter()
+                .any(|image| stem.eq_ignore_ascii_case(image_stem(image)))
         })
         .map(|row| WindowsProcessRow {
             pid: row.pid,
@@ -549,6 +542,33 @@ mod self_tree_guard_tests {
         assert!(
             !tree_kill_hits_self(4242, &[]),
             "空链只表示没有已知祖先；拒绝决策不在这里做"
+        );
+    }
+
+    /// 候选过滤按**映像名主体**命中：自身进程必须被快照捞到。
+    ///
+    /// 修复前这里会「命中」，但原因是错的（旧实现把扩展名当主体，任何 `*.exe` 都算命中）；
+    /// 真正的证伪用例是下一条「未知映像名必须为空」。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn snapshot_matches_the_image_name_instead_of_just_its_extension() {
+        let executable = std::env::current_exe().expect("test executable path");
+        let image = executable.file_name().expect("test image name");
+        let image = image.to_string_lossy().to_ascii_uppercase();
+        let rows = snapshot_rows_for_images(std::slice::from_ref(&image));
+        assert!(rows.iter().any(|row| row.pid == std::process::id()));
+        assert!(rows.iter().all(|row| row.name.eq_ignore_ascii_case(&image)));
+    }
+
+    /// 反例：修复前这条必红（旧实现把扩展名当主体，任何带点的进程都会命中）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn snapshot_ignores_unknown_image_names() {
+        let rows = snapshot_rows_for_images(&["definitely-not-a-real-program.exe".to_string()]);
+        assert!(
+            rows.is_empty(),
+            "未知映像名不应命中任何进程，实际 {}",
+            rows.len()
         );
     }
 }
