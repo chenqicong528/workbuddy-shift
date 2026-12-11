@@ -22,6 +22,13 @@ pub(super) struct StoredEntry {
     /// 台账按「其它客户端」处理，不影响条目本身。
     #[serde(default)]
     pub(super) source: Option<String>,
+    /// 该 429 请求自身的时刻（由文案尾部 requestId 解码）。
+    ///
+    /// ISS-12 起它是**入账的前置条件**（解析阶段就要求能解出来），因此落盘条目一律有值；
+    /// 旧版本写下的条目（`None`）无法自证来自真实 429 —— 加载时直接丢弃，让那条
+    /// 「引用句被当成限流」的历史假条目自行消失（宁可少显示，不可显示错的）。
+    #[serde(default)]
+    pub(super) request_at: Option<i64>,
 }
 
 /// 后端持有的状态：事件文件已读偏移 + 当前有效的限额条目。
@@ -44,10 +51,14 @@ pub fn state_path() -> PathBuf {
 }
 
 pub(super) fn load_state(path: &Path) -> State {
-    std::fs::read_to_string(path)
+    let mut state = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<State>(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // ISS-12：旧版本写入的条目没有 `requestAt`，无法自证来自真实 429（可能是「引用句」）。
+    // 一律丢弃：真实仍在生效的限额会在下一次 429 或日志扫描里重新出现，代价只是短暂少显示。
+    state.events.retain(|entry| entry.request_at.is_some());
+    state
 }
 
 pub(super) fn save_state(path: &Path, state: &State) -> std::io::Result<()> {

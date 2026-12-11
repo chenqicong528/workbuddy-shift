@@ -62,6 +62,7 @@
                 first_seen_at: 1_000,
                 hit_count: 1,
                 source: None,
+                request_at: Some(900),
             }],
         };
         assert_eq!(
@@ -134,4 +135,36 @@
     #[test]
     fn watcher_state_path_lives_in_the_store_directory() {
         assert!(state_path().ends_with(STATE_FILE_NAME));
+    }
+
+    /// ISS-12：旧版本写入的条目没有 `requestAt`，无法自证来自真实 429（可能是引用句）。
+    /// 加载时一律丢弃 —— 那条「分析回复被当成限流」的假提示因此自动消失。
+    #[test]
+    fn legacy_entries_without_request_at_are_dropped_on_load() {
+        let fixture = Fixture::new();
+        let path = fixture.state_file();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("store 目录");
+        }
+        std::fs::write(
+            &path,
+            json!({
+                "offset": 0,
+                "events": [
+                    // 旧条目：没有 requestAt（这条正是历史上的假限额）
+                    { "accountId": "a", "model": "hy3", "resetAt": T0 + 60_000,
+                      "firstSeenAt": T0, "hitCount": 1 },
+                    // 新条目：带 requestAt，保留
+                    { "accountId": "b", "model": "hy3", "resetAt": T0 + 60_000,
+                      "firstSeenAt": T0, "hitCount": 1, "requestAt": T0 - 1 }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("写状态");
+
+        let state = load_state(&path);
+        assert_eq!(state.events.len(), 1, "无 requestAt 的历史条目被丢弃");
+        assert_eq!(state.events[0].account_id, "b");
+        assert_eq!(state.events[0].request_at, Some(T0 - 1));
     }

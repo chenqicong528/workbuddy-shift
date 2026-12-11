@@ -65,6 +65,14 @@ pub(super) struct QuotaEvent {
 /// UUIDv7 是 2024 年才有的格式：早于此的「时刻」说明取到的不是请求时刻，按解析失败处理。
 pub(super) const REQUEST_TIME_FLOOR_MS: i64 = 1_704_067_200_000;
 
+/// 可入账的限额消息长度上限（字符数）。真实 429 就是客户端回的那一两行；
+/// 超过这个长度基本是「文章里提到了这句报错」，按引用处理（ISS-12）。
+pub(super) const QUOTA_MESSAGE_MAX_CHARS: usize = 400;
+
+/// 限额句子在消息里的最大起始位置（字符数）。真实 429 以这句（或 `429 ` 前缀）开头；
+/// 出现在正文中段说明是在讨论/引用它（ISS-12）。
+pub(super) const QUOTA_MARKER_MAX_INDEX: usize = 120;
+
 /// 从限额文案里取「该 429 请求自身的时刻」（毫秒）。
 ///
 /// 文案尾部形如 `… 继续使用。 (01a0c3baf1dc7cebb43642413d3ad593/01a0c392-…-…)`：
@@ -101,12 +109,25 @@ pub(super) fn parse_quota_line(line: &str) -> Option<QuotaEvent> {
     let payload: HookPayload = serde_json::from_str(line.trim()).ok()?;
     // 限额文案在 `last_assistant_message` 里；`FinalStop` 等没有该字段的事件行直接忽略。
     let message = payload.last_assistant_message.as_deref()?;
-    if !limits::QUOTA_MARKERS
+    let marker_index = limits::QUOTA_MARKERS
         .iter()
-        .any(|marker| message.contains(marker))
-    {
+        .filter_map(|marker| message.find(marker))
+        .min()?;
+    // ---- 结构性闸门（ISS-12）----
+    // 只靠「文案里出现限额句子 + 能解析出恢复时刻」会把**引用**也当成真实 429：
+    // issue 正文、评审意见、甚至本工具自己的分析回复里都会出现这句原文，结果是界面上
+    // 挂出一条根本不存在的限额（2026-12-11 实证：一条分析回复被记成 deepseek-v4.1-flash
+    // 限流到次日 08:57）。真实 429 有三个可核的结构特征，全部满足才算：
+    //   1. 文案尾部带身份段 `(requestId/sessionId)`，且 requestId 是合法 UUIDv7（能解出请求时刻）；
+    //   2. 整条消息很短 —— 真实 429 就是那一两行，长文里出现这句通常是引用；
+    //   3. 限额句子出现在开头附近（消息是"以这句报错开头"，而不是"中间提到它"）。
+    if message.chars().count() > QUOTA_MESSAGE_MAX_CHARS {
         return None;
     }
+    if marker_index > QUOTA_MARKER_MAX_INDEX {
+        return None;
+    }
+    let request_at = request_time_of(message)?;
     // 取不到官方恢复时刻就不是可入账的限额事件（不猜时间）。
     let reset_at = limits::parse_reset_at(message)?;
     // 模型直接采用**本次 payload** 的字段：它是 429 当轮客户端侧选定的模型，
@@ -123,7 +144,7 @@ pub(super) fn parse_quota_line(line: &str) -> Option<QuotaEvent> {
         reset_at,
         // 请求时刻只从**文案本身**取：payload 的其它字段（如 `generation_id`）是「轮」的 id，
         // 会话恢复后指向新轮，用它判陈旧会漏判（见 research 文档的取舍）。
-        request_at: request_time_of(message),
+        request_at: Some(request_at),
     })
 }
 

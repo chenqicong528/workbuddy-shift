@@ -73,6 +73,7 @@ pub(super) fn ingest_lines(
                 first_seen_at: now,
                 hit_count: 1,
                 source: Some(source.label().to_string()),
+                request_at: event.request_at,
             },
         );
         added = true;
@@ -92,6 +93,11 @@ pub(super) fn merge_entry(events: &mut Vec<StoredEntry>, entry: StoredEntry) {
     }) {
         existing.hit_count += entry.hit_count;
         existing.first_seen_at = existing.first_seen_at.min(entry.first_seen_at);
+        // 合并时保留最早的那个请求时刻：它是同一次 429 重放时的原始发生时间。
+        existing.request_at = match (existing.request_at, entry.request_at) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (left, right) => left.or(right),
+        };
         return;
     }
     events.push(entry);

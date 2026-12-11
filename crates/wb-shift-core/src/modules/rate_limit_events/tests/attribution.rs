@@ -385,10 +385,13 @@
         );
     }
 
-    /// AC3：文案里没有 `(requestId/sessionId)` 身份段（已知边界）→ CLI 事件丢弃 + 告警，
-    /// 不 panic，且不影响同一批里的其它来源（WorkBuddy 走登录态文件归因）。
+    /// AC3 + ISS-12：文案里没有 `(requestId/sessionId)` 身份段 → **两个来源都不入账**。
+    ///
+    /// 旧行为是「CLI 丢弃、WorkBuddy 照收（靠登录态文件归因）」；ISS-12 把 requestId 提成
+    /// 入账的前置条件后，这条对双方一致 —— 因为缺席身份段意味着这行只是**提到了**限额文案
+    /// （引用 / 讨论），不是客户端真的回了 429。不 panic，也不影响同批其它行。
     #[test]
-    fn cli_events_without_a_request_id_are_dropped_without_affecting_other_sources() {
+    fn events_without_a_request_id_are_never_ingested() {
         let fixture = Fixture::new();
         let lookup = absent_lookup;
         std::fs::write(
@@ -405,16 +408,19 @@
         let session = "s-no-request-id";
         fixture.write_session_registry(4242, session, T0 + 500);
         fixture.append(&[
-            // CLI：证据不足（无身份段）→ 丢弃。
+            // CLI：无身份段 → 不是限额事件。
             stop_payload(session, "hy3", &fixture.cli_transcript(session), None),
-            // 同批次的 WorkBuddy 事件照常入账。
+            // WorkBuddy：同样无身份段 → 同样丢弃（引用句不得挂出假限额）。
             stop_payload("s-wb", "hy3", &fixture.workbuddy_transcript("s-wb"), None),
         ]);
 
         let mut state = State::default();
-        assert_eq!(consume_with(&ctx, &mut state, T0 + 1_000), Some(true));
-        assert_eq!(state.events.len(), 1, "只有 WorkBuddy 那条入账");
-        assert_eq!(state.events[0].account_id, "acc-wb");
+        assert_eq!(consume_with(&ctx, &mut state, T0 + 1_000), Some(false));
+        assert!(
+            state.events.is_empty(),
+            "无 requestId 的行一律不入账，实际 {} 条",
+            state.events.len()
+        );
     }
 
     /// 时钟异常（快照时刻晚于事件时刻）时不猜。

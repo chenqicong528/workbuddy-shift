@@ -25,21 +25,21 @@
             "缺 transcript_path → 不入账"
         );
 
-        // 模型哨兵值不得作为模型名；文案没有身份段时 request_at 为空（归因侧会丢弃）。
-        let event = parse_quota_line(
-            &json!({
-                "transcript_path": "/x/.workbuddy/projects/s.jsonl",
-                "session_id": "s-1",
-                "model": "auto",
-                "last_assistant_message": "429 您的使用量已超出频率限制，将在 2026-09-17 17:59:27 UTC+8 重置"
-            })
-            .to_string(),
-        )
-        .expect("限额行");
-        assert_eq!(event.model, None);
-        assert_eq!(event.session_id.as_deref(), Some("s-1"));
-        assert_eq!(event.reset_at, 1_789_639_167_000);
-        assert_eq!(event.request_at, None);
+        // 没有身份段（无 requestId）→ **不算限额事件**（ISS-12）：真实 429 一定带
+        // `(requestId/sessionId)`，缺席说明这行只是「提到」了限额文案（引用 / 讨论 / 文档）。
+        assert!(
+            parse_quota_line(
+                &json!({
+                    "transcript_path": "/x/.workbuddy/projects/s.jsonl",
+                    "session_id": "s-1",
+                    "model": "auto",
+                    "last_assistant_message": "429 您的使用量已超出频率限制，将在 2026-09-17 17:59:27 UTC+8 重置"
+                })
+                .to_string()
+            )
+            .is_none(),
+            "无 requestId 的引用句不得入账"
+        );
 
         // 尾部身份段 → 请求时刻（毫秒）由 requestId 解码得到。
         let event = parse_quota_line(&stop_payload("s-1", "hy3", transcript, Some(T0 + 900)))
@@ -47,6 +47,56 @@
         assert_eq!(event.request_at, Some(T0 + 900));
         assert_eq!(event.model.as_deref(), Some("hy3"));
         assert_eq!(event.reset_at, 1_789_639_167_000);
+    }
+
+    /// ISS-12：助手回复里**引用**限额原文（issue 正文、评审意见、本工具自己的分析输出）
+    /// 不得被当成真实 429。三条结构判据：长度、句子位置、requestId。
+    #[test]
+    fn quoted_quota_text_in_a_reply_is_not_a_limit_event() {
+        let transcript = Path::new("/x/.workbuddy/projects/s.jsonl");
+        // 1) 长文里引用（2026-12-11 实证：一条分析回复被记成 deepseek-v4.1-flash 限流到次日 08:57）
+        let quoted = format!(
+            "这条 issue 是功能请求，并非 bug。\n\n用户原文：429 您的使用量已超出频率限制，\
+             将在 2026-12-12 08:57:21 UTC+8 重置，您也可以切换其他模型继续使用。\n\n{}",
+            "后续还有一大段分析。".repeat(60)
+        );
+        assert!(
+            parse_quota_line(
+                &json!({
+                    "transcript_path": transcript,
+                    "session_id": "s-1",
+                    "model": "deepseek-v4.1-flash",
+                    "last_assistant_message": quoted
+                })
+                .to_string()
+            )
+            .is_none(),
+            "长文里引用限额文案 → 不入账"
+        );
+
+        // 2) 短消息但句子出现在正文中段（不是以报错开头）
+        let mid = format!(
+            "{} 引用：429 您的使用量已超出频率限制，将在 2026-09-17 17:59:27 UTC+8 重置",
+            "说明".repeat(70)
+        );
+        assert!(
+            parse_quota_line(
+                &json!({
+                    "transcript_path": transcript,
+                    "session_id": "s-1",
+                    "last_assistant_message": mid
+                })
+                .to_string()
+            )
+            .is_none(),
+            "限额句子不在开头 → 不入账"
+        );
+
+        // 3) 真实 429（以报错开头 + 尾部身份段）照常入账
+        assert!(
+            parse_quota_line(&stop_payload("s-1", "hy3", transcript, Some(T0 + 900))).is_some(),
+            "真实 429 不受影响"
+        );
     }
 
     /// requestId 解码：合法 UUIDv7 → 精确毫秒；形态 / 版本 / variant / 下界不符 → None
