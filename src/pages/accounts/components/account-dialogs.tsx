@@ -6,7 +6,7 @@ import { CodebuddyIdeSwitchAccountDialog } from "@/components/codebuddy-ide-swit
 import { ExportAccountsDialog } from "@/components/export-accounts-dialog";
 import { ImportAccountsDialog } from "@/components/import-accounts-dialog";
 import { JetbrainsSwitchDialog } from "@/components/jetbrains-switch-dialog";
-import { OAuthLoginDialog } from "@/components/oauth-login-dialog";
+import { OAuthLoginDialog, type OAuthLoggedInReport } from "@/components/oauth-login-dialog";
 import { SwitchAccountDialog } from "@/components/switch-account-dialog";
 import { VscodeSwitchAccountDialog } from "@/components/vscode-switch-account-dialog";
 import { Button } from "@/components/ui/button";
@@ -66,6 +66,17 @@ export function AccountDialogs({
   if (page.reloginTarget) reloginTargetRef.current = page.reloginTarget;
   const reloginAccount = page.reloginTarget ?? reloginTargetRef.current;
 
+  /**
+   * ISS-10（issue #100）：登录成功 = 后端把该账号的 owner 改成了 `shift`，但页面上的
+   * 续期徽标读的是**另一份**快照（`useRenewalOwnership`，60 秒轮询）。不在这里顺手重读，
+   * 用户登录完会看到「所有权待确认」还挂着、以为没生效。顺序上先重读账号库（Q27 原文），
+   * 再重读所有权：两个请求都只读，谁先返回都不影响结果，但账号库先更新的画面更连贯。
+   */
+  const handleLoggedIn = (report: OAuthLoggedInReport) => {
+    page.onOAuthLoggedIn(report);
+    renewal.refresh();
+  };
+
   return (
     <>
       <OAuthLoginDialog
@@ -74,7 +85,7 @@ export function AccountDialogs({
         variant={page.effectiveVariant ?? "cn"}
         // 添加账号也要立刻重读账号库（Q27）：按 uid 合并时会覆盖已有记录，
         // 页面上的卡片同样要换到新快照，不能等用户手动刷新。
-        onLoggedIn={page.onOAuthLoggedIn}
+        onLoggedIn={handleLoggedIn}
       />
       {/*
         「重新登录」复用同一个 OAuth 弹窗（R13 T1.4）：同一个扫码 / 轮询体验，差别只在
@@ -92,7 +103,7 @@ export function AccountDialogs({
         variant={reloginAccount ? accountVariant(reloginAccount) : (page.effectiveVariant ?? "cn")}
         reloginAccountId={reloginAccount?.id}
         reloginAccountName={reloginAccount ? displayName(reloginAccount) : undefined}
-        onLoggedIn={page.onOAuthLoggedIn}
+        onLoggedIn={handleLoggedIn}
       />
       <ExportAccountsDialog
         open={page.exportOpen}

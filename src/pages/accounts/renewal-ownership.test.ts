@@ -18,6 +18,7 @@ import {
   ownershipMap,
   refreshAllowed,
   refreshBlockedReason,
+  renewalActionQueue,
   renewalBannerModel,
   variantRenewalGate,
 } from "./renewal-ownership";
@@ -105,12 +106,44 @@ describe("续期所有权：账号卡徽标与恢复动作", () => {
     expect(badge?.action).toBeNull();
   });
 
-  it("官方客户端持有 / 交接中 / 未知 → 主机上提供安全交接动作", () => {
-    for (const owner of ["official_client", "handoff_pending", "unknown"] as const) {
-      const badge = cardRenewalBadge("primary", entry("a", owner, false));
-      expect(badge?.action, owner).toBe("claim");
-      expect(badge?.recovery).toBeTruthy();
+  it("官方客户端持有 → 主机上提供安全交接动作", () => {
+    const badge = cardRenewalBadge("primary", entry("a", "official_client", false));
+    expect(badge?.action).toBe("claim");
+    expect(badge?.recovery).toBeTruthy();
+  });
+
+  /**
+   * ISS-10（issue #100）：`unknown` / `handoff_pending` 从「一律给交接」改为「只有本机
+   * live 就是它、且明文可验证时才给交接」。原因是交接实现只能 adopt 客户端当前登着的
+   * 那个账号：迁移期 N 个账号里最多 1 个满足，其余点一次失败一次。
+   */
+  it("所有权未知 / 交接中：默认给 OAuth（交接只对 live 里的那个账号成立）", () => {
+    for (const owner of ["unknown", "handoff_pending"] as const) {
+      const badge = cardRenewalBadge("primary", entry("a", owner, false), "plain");
+      expect(badge?.action, owner).toBe("relogin");
+      expect(badge?.actionLabel, owner).toBe("重新登录（OAuth）");
+      expect(badge?.recovery, owner).toContain("只能交接");
     }
+  });
+
+  it("只有「live 就是它 + 明文可验证」的未知账号保留安全交接（更省，且不发网络请求）", () => {
+    const badge = cardRenewalBadge(
+      "primary",
+      entry("a", "unknown", false, { live: true }),
+      "plain",
+    );
+    expect(badge?.action).toBe("claim");
+    expect(badge?.actionLabel).toBe("尝试安全交接");
+    expect(badge?.recovery).toContain("退出登录");
+  });
+
+  it("live 是它但凭据是加密信封：仍然只能 OAuth（读不到明文，交接必失败）", () => {
+    const badge = cardRenewalBadge(
+      "primary",
+      entry("a", "unknown", false, { live: true }),
+      "envelope",
+    );
+    expect(badge?.action).toBe("relogin");
   });
 
   it("已吊销 / 结果未知 → 必须 OAuth 重新登录（revoked 粘性）", () => {
@@ -148,6 +181,29 @@ describe("续期所有权：账号卡徽标与恢复动作", () => {
     expect(badge?.action).toBe("relogin");
     expect(badge?.reason).toBeNull();
     expect(badge?.recovery).toContain("无法执行安全交接");
+  });
+
+  /**
+   * ISS-10（issue #100）：迁移期最常见的是 `unknown`，而它原来和 `official_client` 一样
+   * 无条件给「尝试安全交接」。信封凭据下这个动作**必然**失败——第二位用户的截图就是
+   * 「安全交接未完成 / 无法从官方客户端认证文件验证新的明文凭据」。这三条钉住：
+   * 信封 + unknown / handoff_pending → 直接给 OAuth；非信封仍保留交接。
+   */
+  it("信封 + 所有权未知 / 交接中：不给必失败的「尝试安全交接」，直接给 OAuth", () => {
+    for (const owner of ["unknown", "handoff_pending"] as const) {
+      const badge = cardRenewalBadge("primary", entry("a", owner, false), "envelope");
+      expect(badge?.action, owner).toBe("relogin");
+      expect(badge?.actionLabel, owner).toBe("重新登录（OAuth）");
+      // 原因句与按钮重复会显得像两句错误，这里要求收起原因、只留一句恢复说明。
+      expect(badge?.reason, owner).toBeNull();
+      expect(badge?.recovery, owner).toContain("安全交接不会成功");
+    }
+  });
+
+  it("非信封但 live 不是它：同样只能 OAuth（交接只接受客户端当前登着的账号）", () => {
+    const badge = cardRenewalBadge("primary", entry("a", "unknown", false), "plain");
+    expect(badge?.action).toBe("relogin");
+    expect(badge?.recovery).toContain("只能交接");
   });
 
   it("客户端正在使用的账号：中性提示，不给任何恢复动作", () => {
@@ -283,5 +339,52 @@ describe("续期所有权：工具栏「续期当前档位」门控", () => {
   it("没有可见账号时不禁用（沿用「无账号」的既有禁用逻辑）", () => {
     const gate = variantRenewalGate("primary", snapshot([]), []);
     expect(gate.disabled).toBe(false);
+  });
+});
+
+/**
+ * ISS-10：「逐个处理」队列。
+ *
+ * 队列与卡片按钮同源（都走 `cardRenewalBadge`），这里钉住的只有三件事：谁能进队列、
+ * 进来的动作是什么、以及只读/演示环境下不许有一个"点了也没用"的队列。
+ */
+describe("renewalActionQueue（逐个处理队列）", () => {
+  const accounts = [
+    { id: "a", credentialKind: "envelope" as const },
+    { id: "b", credentialKind: "plain" as const },
+    { id: "c", credentialKind: "envelope" as const },
+  ];
+
+  it("只收需要用户动手的账号，顺序沿用页面顺序，动作与卡片判定一致", () => {
+    const map = ownershipMap(
+      snapshot([
+        entry("a", "unknown", false), // 信封 + 未知 → relogin
+        entry("b", "unknown", false), // 明文但 live 不是它 → 同样只能 OAuth
+        entry("c", "shift", true), // 正常账号不进队列
+      ]),
+    );
+    const queue = renewalActionQueue("primary", accounts, map);
+    expect(queue).toEqual([
+      { accountId: "a", action: "relogin" },
+      { accountId: "b", action: "relogin" },
+    ]);
+  });
+
+  it("官方客户端正在使用的账号不进队列（本来就不该由本机续期）", () => {
+    const map = ownershipMap(snapshot([entry("a", "official_client", false, { live: true })]));
+    expect(renewalActionQueue("primary", accounts, map)).toEqual([]);
+  });
+
+  it("只读设备 / 快照未加载时给空队列：没有任何可执行动作", () => {
+    const map = ownershipMap(snapshot([entry("a", "unknown", false)], "readonly"));
+    expect(renewalActionQueue("readonly", accounts, map)).toEqual([]);
+    expect(renewalActionQueue(null, accounts, new Map())).toEqual([]);
+  });
+
+  it("已吊销的账号也进队列（它同样需要一次 OAuth，且是唯一恢复路径）", () => {
+    const map = ownershipMap(snapshot([entry("a", "revoked", false)]));
+    expect(renewalActionQueue("primary", accounts, map)).toEqual([
+      { accountId: "a", action: "relogin" },
+    ]);
   });
 });

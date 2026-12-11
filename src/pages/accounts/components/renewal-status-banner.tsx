@@ -43,8 +43,14 @@ const TONE_ICON: Record<RenewalTone, ReactNode> = {
  */
 export function RenewalStatusBanner({
   controller,
+  guide,
 }: {
   controller: RenewalOwnershipController;
+  /**
+   * ISS-10：迁移期的「逐个处理」入口。只在**有账号需要用户动手**时由调用方传入；
+   * 不传（或 remaining 为 0）时本组件渲染与改动前逐字一致。
+   */
+  guide?: { remaining: number; open: boolean; onToggle: () => void };
 }) {
   const { snapshot, loading, error, refresh } = controller;
   const model = renewalBannerModel(snapshot);
@@ -137,6 +143,18 @@ export function RenewalStatusBanner({
             </button>
           </p>
         </div>
+        {guide && guide.remaining > 0 ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={guide.open ? "ghost" : "outline"}
+            className="shrink-0"
+            aria-expanded={guide.open}
+            onClick={guide.onToggle}
+          >
+            {guide.open ? "收起逐个处理" : `逐个处理（${guide.remaining}）`}
+          </Button>
+        ) : null}
       </div>
     </div>
   );

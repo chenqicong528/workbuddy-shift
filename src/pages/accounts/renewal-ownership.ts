@@ -231,11 +231,43 @@ export function cardRenewalBadge(
       actionLabel: "重新登录（OAuth）",
     };
   }
-  if (
-    entry.owner === "official_client" ||
-    entry.owner === "handoff_pending" ||
-    entry.owner === "unknown"
-  ) {
+  // ISS-10（issue #100）：`unknown` / `handoff_pending` 原来一律给「尝试安全交接」，但
+  // 交接的实现（`gate.rs::claim_shift_handoff` → `adopt_live_credentials`）只能 adopt
+  // **官方客户端当前登着的那个账号**的明文凭据：
+  //   · 客户端还在跑 → 直接拒绝（「官方客户端仍在运行」）；
+  //   · 不是 live 里的那个身份 → 「身份不符」；
+  //   · 加密信封 → 「加密信封」，读不到明文。
+  // 迁移期 N 个账号里最多只有 1 个满足，其余点一次失败一次。所以这里只在「本机 live 就是
+  // 它 + 明文可验证」时保留交接，其余直接给唯一能成功的动作：OAuth 一次。
+  if (entry.owner === "unknown" || entry.owner === "handoff_pending") {
+    const claimable = entry.live === true && credentialKind !== "envelope";
+    if (!claimable) {
+      return {
+        ...badge,
+        reason: null,
+        recovery:
+          credentialKind === "envelope"
+            ? "这份凭据是加密信封，本机读不到明文，安全交接不会成功。请重新登录（OAuth）一次；" +
+              "登录成功后这个账号会立刻恢复由本机续期，而且只需做一次。"
+            : "安全交接只能交接「官方客户端当前登着的那个账号」；这个账号不是，交接必然失败。" +
+              "请重新登录（OAuth）一次；登录成功后这个账号会立刻恢复由本机续期，而且只需做一次。",
+        action: "relogin",
+        actionLabel: "重新登录（OAuth）",
+      };
+    }
+    return {
+      ...badge,
+      reason: null,
+      recovery:
+        "官方客户端当前登着这个账号：先在客户端退出登录并确认进程已退出，再点「尝试安全交接」" +
+        "（这条不发网络请求）；不想退出客户端的话，直接重新登录（OAuth）也可以。",
+      action: "claim",
+      actionLabel: "尝试安全交接",
+    };
+  }
+  // 走到这里只剩 `official_client`：客户端手里有这份凭据，交接的条件仍是上面那三条
+  // （客户端已退出 + live 就是它 + 明文可验证），提示文案由后端 recovery 给出。
+  if (entry.owner === "official_client") {
     return { ...badge, action: "claim", actionLabel: "尝试安全交接" };
   }
   // shift 但被代次/官方活跃等挡住：不能交接（凭据归 Shift），恢复动作以后端 recovery 为准。
@@ -269,7 +301,39 @@ export function renewalCardPresentation(badge: RenewalCardBadge | null): {
   return { status: null, notice: badge };
 }
 
-/** 安全交接的最终判定：以「读回来的后端状态」为准，而不是以 RPC 是否抛错为准。 */export type HandoffOutcome =
+/**
+ * ISS-10：「待处理队列」的一条 —— 某个账号当前需要用户动手，以及该动作用哪种方式。
+ *
+ * 判据只有一条：`cardRenewalBadge(...).action` 非空。这样队列与卡片上的按钮**永远同源**，
+ * 不会出现「列表说要交接、卡片上却写着重新登录」这种两套口径。
+ */
+export interface RenewalActionItem {
+  accountId: string;
+  action: "claim" | "relogin";
+}
+
+/**
+ * 需要用户动手的账号（顺序沿用调用方传入的账号顺序，即页面当前排序）。
+ *
+ * 只读设备 / 快照未加载时返回空：那两种状态下没有任何可执行的恢复动作，给出队列只会
+ * 让用户白点。`live === true` 的官方客户端在用账号同理（`action` 为 null）。
+ */
+export function renewalActionQueue(
+  role: RenewalRole | null,
+  accounts: ReadonlyArray<{ id: string; credentialKind?: CredentialKind }>,
+  map: ReadonlyMap<string, RenewalAccountOwnership>,
+): RenewalActionItem[] {
+  if (role !== "primary") return [];
+  const queue: RenewalActionItem[] = [];
+  for (const account of accounts) {
+    const badge = cardRenewalBadge(role, map.get(account.id), account.credentialKind);
+    if (badge?.action) queue.push({ accountId: account.id, action: badge.action });
+  }
+  return queue;
+}
+
+/** 安全交接的最终判定：以「读回来的后端状态」为准，而不是以 RPC 是否抛错为准。 */
+export type HandoffOutcome =
   | { kind: "success" }
   | { kind: "failure"; message: string }
   | { kind: "pending" };
@@ -349,7 +413,7 @@ export function renewalBannerModel(
       blocked === 0 && snapshot.inflightCount === 0
         ? "本机是唯一续期主机。同一时刻请勿让另一台设备也设为负责续期，也不要在官方客户端里同时使用这些账号。"
         : "被阻止的账号不会发出刷新令牌请求（0 次），也没有账号库写入。" +
-          "需要 OAuth 重新登录或安全交接后才恢复；逐账号的恢复步骤见下方对应卡片。",
+          "点右侧「逐个处理」可以按队列一个一个走完（每个账号只需登录一次），逐账号的恢复步骤见下方对应卡片。",
     items:
       snapshot.inflightCount > 0
         ? [{ label: "上次续期结果未知", count: snapshot.inflightCount }, ...items]

@@ -19,12 +19,13 @@ import { DailyActivityPanel } from "./components/daily-activity-panel";
 import { KeepaliveNowConfirm } from "./components/keepalive-now-confirm";
 import { KeepaliveNowPanel } from "./components/keepalive-now-panel";
 import { NoWorkbuddyVariant } from "./components/no-workbuddy-variant";
+import { RenewalMigrationPanel } from "./components/renewal-migration-panel";
 import { RenewalStatusBanner } from "./components/renewal-status-banner";
 import { dailyActivityVisible } from "./daily-activity";
 import { useAccountsPage } from "./hooks/use-accounts-page";
 import { useKeepaliveNow } from "./hooks/use-keepalive-now";
 import { useRenewalOwnership } from "./hooks/use-renewal-ownership";
-import { variantRenewalGate } from "./renewal-ownership";
+import { variantRenewalGate, renewalActionQueue } from "./renewal-ownership";
 import { useDailyActivity } from "./signals/use-daily-activity";
 
 /**
@@ -196,6 +197,17 @@ export default function AccountsPage() {
    * `variantRenewalGate` 会 fail closed 禁用工具栏入口，状态条给出重试。
    */
   const renewal = useRenewalOwnership();
+  /**
+   * ISS-10（issue #100）：迁移期「逐个处理」面板的开关。
+   *
+   * 只有"真的存在需要用户动手的账号"才给入口（队列来自 `cardRenewalBadge`，与卡片同源），
+   * 正常账号（owner=shift 且放行）永远算不进队列，所以这次改动对已恢复的用户界面零变化。
+   */
+  const [migrationGuideOpen, setMigrationGuideOpen] = useState(false);
+  const renewalActionQueueItems = useMemo(
+    () => renewalActionQueue(renewal.role, page.visibleAccounts, renewal.map),
+    [renewal.role, renewal.map, page.visibleAccounts],
+  );
   const renewalGate = useMemo(
     () =>
       // 演示 / 截图模式没有后端，也没有真实续期可拦截：沿用工具栏既有行为，不因
@@ -318,7 +330,27 @@ export default function AccountsPage() {
       />
 
       {/* T08/T09/T10：顶部续期状态条（只读 / 迁移期 / 官方客户端持有 / 结果未知 / 已吊销）。 */}
-      <RenewalStatusBanner controller={renewal} />
+      <RenewalStatusBanner
+        controller={renewal}
+        // 演示模式没有后端：不给队列入口，保持截图态与改动前一致。
+        guide={
+          page.demoMode
+            ? undefined
+            : {
+                remaining: renewalActionQueueItems.length,
+                open: migrationGuideOpen,
+                onToggle: () => setMigrationGuideOpen((open) => !open),
+              }
+        }
+      />
+      {migrationGuideOpen && !page.demoMode && renewalActionQueueItems.length > 0 ? (
+        <RenewalMigrationPanel
+          accounts={page.visibleAccounts}
+          renewal={renewal}
+          onRelogin={page.setReloginTarget}
+          onClose={() => setMigrationGuideOpen(false)}
+        />
+      ) : null}
 
       {/*
         两个 WorkBuddy 档位都没在设置里启用时，页面没有可展示的账号维度：
