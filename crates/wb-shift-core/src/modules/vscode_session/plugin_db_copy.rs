@@ -67,7 +67,8 @@ fn read_source_row(conn: &Connection, id: &str, uid: &str) -> Result<SourceRow, 
                 pinned, pinned_at, pinned_changed_at, status, is_playground, updated_by,
                 runtime_provider
          FROM conversations
-         WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL AND archived_at IS NULL",
+         WHERE id = ?1 AND user_id = ?2
+           AND COALESCE(deleted_at, 0) = 0 AND COALESCE(archived_at, 0) = 0",
         params![id, uid],
         |row| {
             Ok(SourceRow {
@@ -210,8 +211,8 @@ pub(crate) fn copy_plugin_db_item(
     let src_conn = open_source_db(&src_db)?;
     let row = read_source_row(&src_conn, old_id, source_uid)?;
     match row.runtime_provider.as_deref() {
-        Some(PROVIDER_CBC) => {}
-        Some("codebuddy-ide-4") => {
+        Some(provider) if provider.trim().eq_ignore_ascii_case(PROVIDER_CBC) => {}
+        Some(provider) if provider.trim().eq_ignore_ascii_case("codebuddy-ide-4") => {
             return Err(
                 "旧 4.x 关联会话沿用原 history 目录复制路径，不走插件 5.x 库复制".to_string(),
             )

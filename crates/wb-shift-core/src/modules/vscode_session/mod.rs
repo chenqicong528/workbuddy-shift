@@ -244,4 +244,5 @@ mod tests {
     include!("tests/workspace_names.rs");
     include!("tests/plugin_db.rs");
     include!("tests/plugin_db_copy.rs");
+    include!("tests/plugin_db_copy_edge.rs");
 }
