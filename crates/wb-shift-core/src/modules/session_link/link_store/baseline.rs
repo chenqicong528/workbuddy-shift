@@ -76,7 +76,7 @@ pub fn save_baseline(
 ) -> Result<BaselineRecord, String> {
     let record = BaselineRecord {
         version: BASELINE_VERSION,
-        baseline_ref: baseline_ref.to_string(),
+        baseline_ref: baseline_ref.trim().to_string(),
         normalization_version: NORMALIZATION_VERSION,
         created_at: now_ms(),
         record_count: normalized.record_count,
@@ -98,12 +98,16 @@ pub fn save_baseline(
     Ok(record)
 }
 
-/// 读取配对基线；缺失/损坏/版本不符/归一化版本不符/引用非法一律视为不可验证（None）。
+/// 读取配对基线；缺失/损坏/版本不符/归一化版本不符/声明引用与请求引用不一致一律视为不可验证（None）。
 pub fn load_baseline(paths: &SessionPaths, baseline_ref: &str) -> Option<BaselineRecord> {
-    let path = baseline_file(paths, baseline_ref)?;
+    let reference = safe_baseline_ref(baseline_ref)?;
+    let path = baseline_file(paths, reference)?;
     let text = std::fs::read_to_string(path).ok()?;
     let record: BaselineRecord = serde_json::from_str(&text).ok()?;
-    if !record.is_self_consistent() || record.normalization_version != NORMALIZATION_VERSION {
+    if !record.is_self_consistent()
+        || record.normalization_version != NORMALIZATION_VERSION
+        || record.baseline_ref.as_str() != reference
+    {
         return None;
     }
     Some(record)
@@ -413,5 +417,84 @@ impl BaselineState {
                 Some(format!("上次一致的内容不可用（{reason}），暂时无法同步"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod baseline_ref_tests {
+    use super::*;
+    use crate::modules::session::{LinkNamespace, SessionPaths};
+    use crate::modules::session_link::normalize_jsonl;
+
+    fn norm(text: &str) -> NormalizedContent {
+        normalize_jsonl(text, "sess-a").expect("normalize")
+    }
+
+    fn temp_paths(tag: &str) -> (PathBuf, SessionPaths) {
+        let root = std::env::temp_dir().join(format!(
+            "wb_shift_baseline_ref_{tag}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        let paths = SessionPaths {
+            store_root: root.join("store"),
+            data_root: root.join("data"),
+            link_namespace: LinkNamespace::WorkBuddy,
+            auth_file: root.join("auth.info"),
+        };
+        (root, paths)
+    }
+
+    #[test]
+    fn baseline_file_with_foreign_inner_ref_is_rejected() {
+        let (root, paths) = temp_paths("mismatch");
+        let nx = norm("{\"sessionId\":\"sess-a\",\"text\":\"one\"}\n");
+        let ny = norm("{\"sessionId\":\"sess-a\",\"text\":\"two\"}\n");
+        save_baseline(&paths, "ref-x", &nx).expect("save x");
+        save_baseline(&paths, "ref-y", &ny).expect("save y");
+
+        // 文件级内容混换：ref-x.json 里是另一份自洽、格式合法的记录（声明 ref-y）。
+        let dir = paths.baselines_dir();
+        std::fs::copy(dir.join("ref-y.json"), dir.join("ref-x.json")).expect("swap file");
+        assert!(
+            load_baseline(&paths, "ref-x").is_none(),
+            "基线内声明的 baselineRef 与文件名引用不一致时必须判不可验证"
+        );
+        let loaded_y = load_baseline(&paths, "ref-y").expect("ref-y still valid");
+        assert_eq!(loaded_y.baseline_ref, "ref-y");
+
+        // 保存与读取的引用归一：带首尾空白的引用写入规范化字段后仍能回读。
+        let saved = save_baseline(&paths, " ref-z ", &nx).expect("save z");
+        assert_eq!(saved.baseline_ref, "ref-z");
+        assert_eq!(
+            load_baseline(&paths, " ref-z ").map(|r| r.baseline_ref),
+            Some("ref-z".to_string())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn inheritable_baseline_cannot_bind_new_pair_to_unproven_ref() {
+        let (root, paths) = temp_paths("inherit");
+        let nx = norm("{\"sessionId\":\"sess-a\",\"text\":\"only-x\"}\n");
+        let ny = norm("{\"sessionId\":\"sess-a\",\"text\":\"line1\"}\n{\"sessionId\":\"sess-a\",\"text\":\"line2\"}\n");
+        save_baseline(&paths, "ref-x", &nx).expect("save x");
+        save_baseline(&paths, "ref-y", &ny).expect("save y");
+        // ref-x.json 被换成 ref-y 的内容：调用方只能证明 ref-x，不能把新对绑到 ref-y 上。
+        let dir = paths.baselines_dir();
+        std::fs::copy(dir.join("ref-y.json"), dir.join("ref-x.json")).expect("swap file");
+
+        let pair = PairBase {
+            member_ids: ["m-a".to_string(), "m-b".to_string()],
+            baseline_ref: "ref-x".to_string(),
+            normalization_version: NORMALIZATION_VERSION,
+        };
+        let mut source_digests = ny.line_digests.clone();
+        source_digests.push("appended".to_string());
+        assert!(
+            inheritable_baseline(&paths, &pair, &source_digests).is_none(),
+            "继承的基线必须仍是 pair.baseline_ref 指向且内容匹配的基线"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
