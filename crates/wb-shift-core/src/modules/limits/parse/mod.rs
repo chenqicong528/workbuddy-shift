@@ -7,14 +7,12 @@ use std::path::Path;
 
 /// CLI 启动鉴权行标记：`[FirstScreen] [AuthDoInitProbe] stage=… uid=<uuid>`。
 const CLI_AUTH_MARKER: &str = "[AuthDoInitProbe]";
-
 /// IDE 会话鉴权行标记：`[PulseServiceLifecycle] Auth session changed: …, uid=<uuid>`。
 const IDE_AUTH_MARKER: &str = "[PulseServiceLifecycle] Auth session changed:";
 
 /// IDE 会话级模型标记：`[ModelSelection] conversationId=<conv32>, mode=…, modelId=<m>`
 /// 与 `[AcpAgent:<conv32>] … modelId=<m>` 共用同一个字段名（见 `ide_model_id`）。
 const IDE_MODEL_FIELD: &str = "modelId=";
-
 /// 模型字段上的未知哨兵值（见 `known_model`）：`auto` 是「会话尚未选定模型」
 /// （IDE 的 `[AcpAgent:…] Model cache synced … source=new-session`、SDK 的 `method:sendPrompt`
 /// 都会出现），`undefined` / `null` 是 JS 侧字段缺失的写法。
@@ -210,13 +208,15 @@ pub(super) fn scan_text_scoped(
             // 插件宿主 agent 日志与 WorkBuddy 格式同族：同一套 `requestId → model` /
             // `resolved model=` / 分类器兜底线索（扩展的 agent 就是这套代码写出来的行）。
             LogFormat::WorkBuddy | LogFormat::Agent => {
-                if let Some(model) = model_after(line, RESOLVED_MODEL_MARKER) {
+                if let Some(model) =
+                    model_after(line, RESOLVED_MODEL_MARKER).filter(|m| known_model(m))
+                {
                     if let Some(session) = field_after(line, "sessionId=") {
                         session_models.insert(session.to_string(), model.to_string());
                     }
                 }
                 if let Some(request) = field_after(line, "requestId=") {
-                    if let Some(model) = field_model(line, "model=") {
+                    if let Some(model) = field_model(line, "model=").filter(|m| known_model(m)) {
                         request_models.insert(request.to_string(), model.to_string());
                     }
                 }

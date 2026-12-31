@@ -52,6 +52,9 @@ pub(crate) mod session_owner;
 #[cfg(test)]
 mod tests;
 mod vscode_ext;
+#[cfg(test)]
+#[path = "parse/workbuddy_model_tests.rs"]
+mod workbuddy_model_tests;
 
 pub use self::ledger::*;
 pub(crate) use self::parse::*;
