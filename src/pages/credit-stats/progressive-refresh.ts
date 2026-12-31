@@ -76,6 +76,10 @@ export async function runProgressiveRefresh(
   hooks.onLocal(local, performance.now() - localStart);
   hooks.onPhase({ local: true });
 
+  // 官方任务先结束时记录其已提交的 `officialUsage`：积分回读若在官方采集完成前发起、
+  // 却比官方提交更晚返回，不能把自己快照里的旧 `officialUsage` 盖回页面。
+  let currentOfficialUsage = local.officialUsage;
+
   const creditsTask = (async () => {
     if (ids.length === 0) {
       hooks.onPhase({ credits: true });
@@ -86,7 +90,7 @@ export async function runProgressiveRefresh(
     // 顺序反了就会读到「这一轮还没写进去」的旧快照，页面上的账号维度数字永远慢一拍。
     await deps.refreshCredits(ids);
     const next = await api.getCreditStatistics(false, deps.range);
-    deps.commit(next);
+    deps.commit({ ...next, officialUsage: currentOfficialUsage });
     hooks.onCredits(next, performance.now() - start);
     hooks.onPhase({ credits: true });
   })();
@@ -99,7 +103,8 @@ export async function runProgressiveRefresh(
       // 这里的 `base` 必须重新取（不能用 `local`），否则会把积分任务刚写进去的
       // 新余额覆盖回「几秒前」的那份。
       const base = await api.getCreditStatistics(false, deps.range);
-      deps.commit({ ...base, officialUsage: result.officialUsage, elapsedMs: result.elapsedMs });
+      currentOfficialUsage = result.officialUsage;
+      deps.commit({ ...base, officialUsage: currentOfficialUsage, elapsedMs: result.elapsedMs });
       hooks.onOfficial(result.officialUsage, result.elapsedMs, performance.now() - start);
     } catch (cause) {
       // 失败原因必须留证并回写到页面状态：不抛、不静默，也不让官方的坏结果覆盖本地数字。
@@ -108,6 +113,7 @@ export async function runProgressiveRefresh(
       const failure = unavailableOfficialUsage(reason);
       try {
         const base = await api.getCreditStatistics(false, deps.range);
+        currentOfficialUsage = failure;
         deps.commit({ ...base, officialUsage: failure });
       } catch {
         // 连本地统计都取不到时保持页面现状：横幅仍由 `officialUsage` 缺失时的默认分支兜住。
