@@ -5,13 +5,29 @@ use super::*;
 
 pub(super) use crate::modules::config::is_unauthorized;
 
+/// 明确的鉴权失败响应（HTTP 401/403、业务码 401/403 或 `login_expired` 档位）。
+///
+/// 与 `is_unauthorized` 的弱关键字（含「过期」「登录」）区分开：活动「已过期」是业务码
+/// （如 `10011`），而令牌「已过期」常走 HTTP 401 / 业务码 401，不能混为一谈。
+fn is_auth_failure_response(resp: &Value) -> bool {
+    use crate::modules::config::{FAILURE_KIND_FIELD, HTTP_STATUS_FIELD};
+    let code = resp.get("code").and_then(Value::as_i64);
+    let http_status = resp.get(HTTP_STATUS_FIELD).and_then(Value::as_i64);
+    [code, http_status]
+        .into_iter()
+        .flatten()
+        .any(|value| value == 401 || value == 403)
+        || resp.get(FAILURE_KIND_FIELD).and_then(Value::as_str) == Some("login_expired")
+}
+
 /// 该响应是否应在刷新/重试判定**之前**原样返回（国际版「未开启 / 未开放 / 已过期」类业务码）。
 ///
 /// 这类提示是业务结果，不是鉴权失败；而 `is_unauthorized` 的弱关键字含「过期」，
 /// 若不先短路就会白刷一次 token 并重发一次（刷新失败还会写 `needs_relogin`）。
-/// 国内版不做任何短路，语义逐字不变。
+/// 但 401/403 等明确鉴权失败即使文案写「登录已过期 / token 已过期」也不属于此类业务码，
+/// 必须继续走刷新重试（或临时副本重读 live）。国内版不做任何短路，语义逐字不变。
 pub(super) fn skips_refresh_before_retry(variant: WbVariant, resp: &Value) -> bool {
-    if variant != WbVariant::Ai {
+    if variant != WbVariant::Ai || is_auth_failure_response(resp) {
         return false;
     }
     let msg = resp
@@ -372,7 +388,12 @@ pub(super) async fn perform_checkin_with_account(account: Value) -> (Value, Valu
     }
     // 国际版「功能未开启 / 未开放 / 已过期 / inactive」= 该档位未开放签到，
     // 归类为结果 `inactive`：绝不伪造成 success。仅对国际版生效，国内版保持既有 error 归类。
-    if variant == WbVariant::Ai && !has_failure_word && is_inactive_message(&msg) {
+    // 401/403 鉴权失败（如「登录已过期」）不属于活动未开启，归 `error` 供上层按失败处理。
+    if variant == WbVariant::Ai
+        && !has_failure_word
+        && !is_auth_failure_response(&resp)
+        && is_inactive_message(&msg)
+    {
         return (
             json!({"ok": false, "inactive": true, "message": msg}),
             account,

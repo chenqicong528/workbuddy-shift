@@ -79,4 +79,5 @@ mod tests {
     include!("tests/cycle.rs");
     include!("tests/missing_credentials.rs");
     include!("tests/ai_checkin.rs");
+    include!("tests/ai_auth_expiry.rs");
 }
