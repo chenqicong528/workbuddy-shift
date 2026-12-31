@@ -17,11 +17,18 @@ function describeTemporaryFile(item: TemporaryFileInfo): string {
   return `${label}：${item.reason}`;
 }
 
-/** 同一操作只保留一条：复制 / 同步 / 恢复三个报告可能重复上报同一残留。 */
+/**
+ * 同一份残留只保留一条（复制 / 同步 / 恢复报告可能重复上报同一残留）。
+ * key 不含 `state`：同一残留在不同报告里从待清理升级为待恢复时能命中旧项并替换；
+ * 不同会话或不同扫描问题（无操作/会话标识时按 `reason` 区分）各自保留，不合并。
+ */
 function dedupeTemporaryFiles(items: TemporaryFileInfo[]): TemporaryFileInfo[] {
   const seen = new Map<string, TemporaryFileInfo>();
   for (const item of items) {
-    const key = `${item.operationId}:${item.state}`;
+    const key =
+      item.operationId || item.sessionId
+        ? `file:${item.operationId}:${item.sessionId ?? ""}`
+        : `problem:${item.reason}`;
     const existing = seen.get(key);
     if (!existing || (existing.state === "cleanupPending" && item.state === "needsRecovery")) {
       seen.set(key, item);
