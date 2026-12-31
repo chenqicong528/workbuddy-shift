@@ -430,3 +430,58 @@
 
         fs::remove_dir_all(home).expect("remove history fixture");
     }
+
+    /// 7/30/90 天窗口扫描不是全量快照：不得把窗口外存活会话标成已删除，
+    /// 也不会因误标删把它的用量并入窗口；真正删除并在完整扫描标删后仍按原逻辑合并。
+    #[test]
+    fn windowed_scan_keeps_out_of_window_sessions_alive_and_unmerged() {
+        let home = history_home("window-alive");
+        let now = crate::modules::config::now_ms();
+        let day = 86_400_000_i64;
+        write_history_session(&home, "session-old", &[(now - 20 * day, 1_000, "model-old")]);
+        write_history_session(&home, "session-new", &[(now, 10, "model-new")]);
+        collect_statistics(&home, None);
+
+        let value = collect_statistics(&home, Some(7));
+        let source = history_source(&value, "workbuddy");
+
+        assert_eq!(history_deleted_at(&home, "session-old"), None, "文件仍在磁盘上的老会话不能被标删");
+        assert_eq!(source["historicalSessions"], json!(0), "{source}");
+        assert_eq!(source["summary"]["input"], json!(10), "7 天窗口不得混入 20 天前历史会话：{source}");
+        assert_eq!(source["summary"]["records"], json!(1));
+
+        // 真正删除一个会话并经「全部」完整扫描标删后，窗口读取合并仍正常工作。
+        remove_history_session(&home, "session-new");
+        collect_statistics(&home, None);
+        let merged = collect_statistics(&home, Some(7));
+        let merged_source = history_source(&merged, "workbuddy");
+        assert_eq!(merged_source["historicalSessions"], json!(1), "{merged_source}");
+        assert_eq!(history_deleted_at(&home, "session-old"), None);
+        fs::remove_dir_all(home).expect("remove history fixture");
+    }
+
+    /// 部分落在窗口内的会话也不能用窗口内子集覆盖全量历史快照：会话真正删除后，
+    /// 「全部」视图仍应恢复完整总量与按日/模型明细。
+    #[test]
+    fn windowed_scan_does_not_overwrite_full_session_history() {
+        let home = history_home("window-snapshot");
+        let now = crate::modules::config::now_ms();
+        let day = 86_400_000_i64;
+        write_history_session(
+            &home,
+            "session-mixed",
+            &[(now - 20 * day, 500, "model-old"), (now, 10, "model-new")],
+        );
+        collect_statistics(&home, None);
+        let _ = collect_statistics(&home, Some(7));
+        remove_history_session(&home, "session-mixed");
+
+        let after = collect_statistics(&home, None);
+        let source = history_source(&after, "workbuddy");
+        assert_eq!(source["historicalSessions"], json!(1));
+        assert_eq!(source["summary"]["input"], json!(510), "历史快照必须保留全量 input：{source}");
+        assert_eq!(source["summary"]["records"], json!(2), "{source}");
+        assert_eq!(source["daily"].as_array().map(Vec::len), Some(2));
+        assert_eq!(source["models"].as_array().map(Vec::len), Some(2));
+        fs::remove_dir_all(home).expect("remove history fixture");
+    }

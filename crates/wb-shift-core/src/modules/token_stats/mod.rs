@@ -257,6 +257,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "workbuddy",
         cn_complete,
         &cn_sessions,
@@ -280,6 +281,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "workbuddy-ai",
         ai_complete,
         &ai_sessions,
@@ -310,6 +312,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "codebuddy-cli",
         cli_complete,
         &cli_sessions,
@@ -331,6 +334,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "vscode-ext",
         vscode_complete,
         &vscode_sessions,
@@ -348,6 +352,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "jetbrains",
         jetbrains_complete,
         &jetbrains_sessions,
@@ -365,6 +370,7 @@ fn collect_statistics(home: &Path, days: Option<i64>) -> Value {
     );
     history::record_and_merge(
         &mut history,
+        range_days.is_none(),
         "codebuddy-ide",
         ide_complete,
         &ide_sessions,

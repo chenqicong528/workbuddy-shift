@@ -272,14 +272,20 @@ impl Recorder {
 ///
 /// 写失败只记一行日志（不含会话内容）：历史库是**附加**数据，任何磁盘/锁问题都不该
 /// 让整次统计失败。`complete` 决定「未出现的会话」是否可以标为已删除。
+/// `full_window` 为 false（7/30/90 天窗口）时跳过写库、保留原有读取合并：窗口扫描只含
+/// 窗口内用量，写库会覆盖全量快照并把窗口外存活会话误标删除；读取侧对已在完整扫描中
+/// 标删的历史会话合并行为保持不变。
 pub(super) fn record_and_merge(
     recorder: &mut Option<Recorder>,
+    full_window: bool,
     source: &str,
     complete: bool,
     sessions: &[SessionTotals],
     value: &mut Value,
 ) {
-    record_source(recorder, source, complete, sessions);
+    if full_window {
+        record_source(recorder, source, complete, sessions);
+    }
     merge_source(recorder, source, value);
 }
 
