@@ -345,7 +345,7 @@ pub fn pair_key(a: &str, b: &str) -> (String, String) {
 }
 
 fn pair_matches(pair: &PairBase, key: &(String, String)) -> bool {
-    pair.member_ids[0] == key.0 && pair.member_ids[1] == key.1
+    pair_key(&pair.member_ids[0], &pair.member_ids[1]) == *key
 }
 
 /// 关联存储读改写：在存储锁内重读、修改、校验、原子写回并递增 revision。
