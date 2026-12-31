@@ -321,6 +321,8 @@ mod aggregate;
 mod fetch;
 mod parse;
 mod probe;
+#[cfg(test)]
+mod request_time_tests;
 
 pub use fetch::{collect_official_usage, collect_official_usage_with_window};
 pub use probe::{cached_window_probe, window_probe};

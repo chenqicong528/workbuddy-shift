@@ -188,11 +188,13 @@ pub(super) fn normalize_row(value: &Value) -> Option<RequestRow> {
     if !credit.is_finite() || credit < 0.0 {
         return None;
     }
-    let (date, request_ts, request_time) = parse_request_time(
+    let (date, request_ts, _) = parse_request_time(
         value
             .get("requestTime")
             .or_else(|| value.get("request_time")),
     )?;
+    // 对外明细与本地账本统一用本地 `YYYY-MM-DD HH:mm:ss` 文本，账本按它回解析 request_ts。
+    let request_time = start_time_at(request_ts)?;
     Some(RequestRow {
         request_id: compact_string(
             value.get("requestId").or_else(|| value.get("request_id")),
