@@ -8,9 +8,10 @@ use super::super::sessions::Bundle;
 use super::super::trash::{self, RowSnapshot, TrashEntry};
 use super::super::{invalidate_scan_cache, roots::Usage};
 use super::{backup_db, delete_rows, remove_group_members, CleanContext};
+use crate::modules::variant::WbVariant;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 计划里的一项（文件或目录）。
 #[derive(Clone, Debug)]
@@ -30,6 +31,7 @@ enum RowSource {
     Paths {
         id: String,
         variant: String,
+        data_root: PathBuf,
         row: Option<Map<String, Value>>,
         deletable: bool,
     },
@@ -51,6 +53,7 @@ impl RowWork {
     pub(super) fn paths(
         id: &str,
         variant: &str,
+        data_root: PathBuf,
         row: Option<Map<String, Value>>,
         deletable: bool,
     ) -> Self {
@@ -58,9 +61,17 @@ impl RowWork {
             source: RowSource::Paths {
                 id: id.to_string(),
                 variant: variant.to_string(),
+                data_root,
                 row,
                 deletable,
             },
+        }
+    }
+
+    fn data_root<'a>(&'a self, ctx: &'a CleanContext) -> &'a Path {
+        match &self.source {
+            RowSource::Paths { data_root, .. } => data_root,
+            RowSource::Bundle(_) => &ctx.data_root,
         }
     }
 
@@ -123,30 +134,48 @@ impl Plan {
 /// （行有自己的 `deletable` 判定，与文件成败无关），最后一次性汇总。
 pub(super) fn execute(ctx: &CleanContext, mut plan: Plan) -> Result<Value, String> {
     let stamp = trash::new_entry_id(&ctx.roots);
+    // 按目标档位 + 数据根分组：跨档目标必须删各自的库、备份各自的库，同库同 id 只删一次。
+    let mut groups: Vec<(WbVariant, PathBuf, Vec<String>)> = Vec::new();
+    for row in plan.rows.iter().filter(|row| row.deletable()) {
+        let variant = WbVariant::parse(Some(row.variant()));
+        let data_root = row.data_root(ctx).to_path_buf();
+        if let Some((_, _, ids)) = groups.iter_mut().find(|(item_variant, item_root, _)| {
+            *item_variant == variant && item_root == &data_root
+        }) {
+            if !ids.iter().any(|id| id == row.id()) {
+                ids.push(row.id().to_string());
+            }
+        } else {
+            groups.push((variant, data_root, vec![row.id().to_string()]));
+        }
+    }
+
     // 只有确实要删的行才需要整库备份；全部被 guard 跳过时不产生备份。
-    let has_deletable_row = plan.rows.iter().any(RowWork::deletable);
-    let backup = if has_deletable_row {
-        Some(backup_db(ctx, &stamp)?)
-    } else {
-        None
-    };
-    let reused_backup = backup
-        .as_ref()
-        .and_then(|outcome| outcome.reused_from.clone());
+    let mut db_backups = Vec::new();
+    let mut reused_backup = None;
+    for (variant, data_root, _) in &groups {
+        let outcome = backup_db(ctx, *variant, data_root, &stamp)?;
+        if reused_backup.is_none() {
+            reused_backup = outcome.reused_from.clone();
+        }
+        db_backups.push(outcome.path);
+    }
 
     let mut entry = TrashEntry {
         id: stamp.clone(),
         created_at: trash::now_ms(),
         items: Vec::new(),
+        // 只记录实际可删（将被删）的行：被 guard 跳过的行仍在库里，写进清单会让恢复永远报「行已存在」。
         rows: plan
             .rows
             .iter()
+            .filter(|row| row.deletable())
             .filter_map(|row| {
                 row.snapshot().map(|snapshot| RowSnapshot {
                     variant: row.variant().to_string(),
                     table: "sessions".to_string(),
-                    db_path: ctx
-                        .data_root
+                    db_path: row
+                        .data_root(ctx)
                         .join("workbuddy.db")
                         .to_string_lossy()
                         .to_string(),
@@ -154,7 +183,7 @@ pub(super) fn execute(ctx: &CleanContext, mut plan: Plan) -> Result<Value, Strin
                 })
             })
             .collect(),
-        db_backups: backup.iter().map(|outcome| outcome.path.clone()).collect(),
+        db_backups,
     };
 
     let mut failures: Vec<Value> = Vec::new();
@@ -205,29 +234,34 @@ pub(super) fn execute(ctx: &CleanContext, mut plan: Plan) -> Result<Value, Strin
 
     let mut deleted_rows = 0_usize;
     let mut deleted_ids: Vec<String> = Vec::new();
-    // 一个事务删完整批（逐行自动提交会把一次清理变成 N 次 fsync）；结果仍按行对账。
-    let deletable_ids: Vec<String> = plan
-        .rows
-        .iter()
-        .filter(|row| row.deletable())
-        .map(|row| row.id().to_string())
-        .collect();
-    if !deletable_ids.is_empty() {
-        let outcomes = delete_rows(&ctx.data_root, &deletable_ids);
-        for (id, outcome) in deletable_ids.iter().zip(outcomes) {
+    let mut deleted_by_variant: Vec<(WbVariant, Vec<String>)> = Vec::new();
+    // 每个库各用一个事务删完该库行（逐行自动提交会变成 N 次 fsync）；结果仍按行对账。
+    for (variant, data_root, ids) in &groups {
+        if ids.is_empty() {
+            continue;
+        }
+        let outcomes = delete_rows(data_root, ids);
+        for (id, outcome) in ids.iter().zip(outcomes) {
             match outcome {
                 Ok(()) => {
                     deleted_rows += 1;
                     deleted_ids.push(id.clone());
+                    if let Some((_, variant_ids)) = deleted_by_variant
+                        .iter_mut()
+                        .find(|(item_variant, _)| item_variant == variant)
+                    {
+                        variant_ids.push(id.clone());
+                    } else {
+                        deleted_by_variant.push((*variant, vec![id.clone()]));
+                    }
                 }
                 Err(error) => failures.push(json!({ "sessionId": id, "error": error })),
             }
         }
     }
-    if !deleted_ids.is_empty() {
-        // 会话行已删、不可回滚：同步失败只能告警 + 记日志，不得让整次清理返回失败
-        // （旧实现用 `let _ =` 丢弃错误，界面照样显示清理成功）。
-        if let Err(error) = remove_group_members(ctx.store(), ctx.variant, &deleted_ids) {
+    for (variant, ids) in &deleted_by_variant {
+        // 会话行已删、不可回滚：同步失败只能告警 + 记日志，不得让整次清理返回失败。
+        if let Err(error) = remove_group_members(ctx.store(), *variant, ids) {
             plan.warnings.push(format!("会话关联记录同步失败：{error}"));
             crate::modules::error_log::record_in(
                 ctx.store(),

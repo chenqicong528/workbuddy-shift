@@ -112,7 +112,7 @@ pub(super) fn plan_session_paths(
             }
         };
         plan.rows
-            .push(RowWork::paths(id, variant.as_str(), row, deletable));
+            .push(RowWork::paths(id, variant.as_str(), root, row, deletable));
         if deletable {
             plan.warnings.push(format!(
                 "「{}」已从本机删除；云端同步可能重新拉回该会话",

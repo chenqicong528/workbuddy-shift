@@ -52,6 +52,7 @@ fn source_fingerprint(source: &Path) -> Result<SourceFingerprint, String> {
 /// 在已有备份里找一份指纹一致、仍在时间窗内的可复用备份。
 fn find_reusable_backup(
     ctx: &CleanContext,
+    variant: WbVariant,
     fingerprint: &SourceFingerprint,
 ) -> Result<Option<PathBuf>, String> {
     let root = ctx.roots.storage_backup_root();
@@ -65,7 +66,7 @@ fn find_reusable_backup(
         .collect();
     // 目录名是时间戳，倒序优先复用最新一份。
     dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    let variant = ctx.variant.as_str();
+    let variant = variant.as_str();
     for dir in dirs {
         let meta_path = dir.join(format!("{variant}.meta.json"));
         let Ok(text) = std::fs::read_to_string(&meta_path) else {
@@ -155,14 +156,19 @@ fn copy_all_pages(src: &Connection, dst: &mut Connection) -> Result<(), String> 
 ///
 /// 同数据根下已有 ≤10 分钟、源库指纹完全一致的备份时直接复用，不再复制整库；
 /// 复用路径通过 [`BackupOutcome::reused_from`] 回传给响应与清单。
-pub(crate) fn backup_db(ctx: &CleanContext, stamp: &str) -> Result<BackupOutcome, String> {
-    let source = ctx.data_root.join("workbuddy.db");
+pub(crate) fn backup_db(
+    ctx: &CleanContext,
+    variant: WbVariant,
+    data_root: &Path,
+    stamp: &str,
+) -> Result<BackupOutcome, String> {
+    let source = data_root.join("workbuddy.db");
     if !source.is_file() {
         return Err("找不到 workbuddy.db，拒绝在无备份的情况下删行".to_string());
     }
     let fingerprint = source_fingerprint(&source)?;
 
-    let reusable = find_reusable_backup(ctx, &fingerprint)?;
+    let reusable = find_reusable_backup(ctx, variant, &fingerprint)?;
     if let Some(reused) = reusable {
         let reused_from = relative_to_store(&ctx.roots.store, &reused)?;
         return Ok(BackupOutcome {
@@ -173,7 +179,7 @@ pub(crate) fn backup_db(ctx: &CleanContext, stamp: &str) -> Result<BackupOutcome
 
     let dir = ctx.roots.storage_backup_root().join(stamp);
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建备份目录失败：{error}"))?;
-    let target = dir.join(format!("{}.db", ctx.variant.as_str()));
+    let target = dir.join(format!("{}.db", variant.as_str()));
     let src =
         rusqlite::Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("打开数据库失败：{error}"))?;
@@ -183,7 +189,7 @@ pub(crate) fn backup_db(ctx: &CleanContext, stamp: &str) -> Result<BackupOutcome
     for suffix in ["-wal", "-shm"] {
         let side = PathBuf::from(format!("{}{suffix}", source.to_string_lossy()));
         if side.is_file() {
-            let _ = std::fs::copy(&side, dir.join(format!("{}{suffix}", ctx.variant.as_str())));
+            let _ = std::fs::copy(&side, dir.join(format!("{}{suffix}", variant.as_str())));
         }
     }
 
@@ -193,9 +199,9 @@ pub(crate) fn backup_db(ctx: &CleanContext, stamp: &str) -> Result<BackupOutcome
         "mtimeMs": fingerprint.mtime_ms,
         "walSize": fingerprint.wal_size,
         "createdAt": now_ms(),
-        "variant": ctx.variant.as_str(),
+        "variant": variant.as_str(),
     });
-    let meta_path = dir.join(format!("{}.meta.json", ctx.variant.as_str()));
+    let meta_path = dir.join(format!("{}.meta.json", variant.as_str()));
     let meta_text = serde_json::to_string_pretty(&meta)
         .map_err(|error| format!("序列化备份指纹失败：{error}"))?;
     crate::modules::config::atomic_write(&meta_path, &meta_text)

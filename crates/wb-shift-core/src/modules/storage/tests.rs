@@ -16,6 +16,7 @@ mod payload_fingerprint;
 mod redundant;
 mod reveal;
 mod row_guard;
+mod row_targets;
 mod scan_bench;
 mod session_paths;
 mod snapshot;
