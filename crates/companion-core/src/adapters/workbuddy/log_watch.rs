@@ -202,10 +202,16 @@ impl Collector {
         if file.take(1 << 20).read_to_end(&mut buffer).is_err() {
             return;
         }
+        // 只消费到最后一行换行符：缓冲写入可能留下半行，若推进 offset 会把后半行
+        // 拆成下一轮的独立一行，导致审批请求或结算永久丢失（或提前按截断字段误判）。
+        let Some(last_newline) = buffer.iter().rposition(|byte| *byte == b'\n') else {
+            return;
+        };
+        let complete = &buffer[..=last_newline];
         self.workbuddy_log_watch
             .offsets
-            .insert(path.to_path_buf(), offset + buffer.len() as u64);
-        for line in String::from_utf8_lossy(&buffer).lines() {
+            .insert(path.to_path_buf(), offset + complete.len() as u64);
+        for line in String::from_utf8_lossy(complete).lines() {
             match parse_approval_line(line) {
                 Some(ApprovalEvent::Request {
                     tool,
@@ -271,5 +277,90 @@ impl Collector {
             "callId":call_id,
             "ts":ts
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    const SID: &str = "55555555-5555-4555-8555-555555555555";
+
+    fn setup() -> (PathBuf, Collector, PathBuf) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let home = std::env::temp_dir().join(format!(
+            "wb-logwatch-partial-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let log_dir = home.join(".workbuddy").join("logs").join("2026-09-26");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let log = log_dir.join("session.log");
+        std::fs::write(&log, b"[Info] startup\n").unwrap();
+        let mut c = Collector::new(home.clone()).unwrap();
+        c.hub.ingest(json!({
+            "source":"workbuddy",
+            "sessionId":SID,
+            "type":"start",
+            "roundId":"r1",
+            "ts":now()
+        }));
+        c.poll_workbuddy_log_watch();
+        assert!(c.workbuddy_log_watch.primed);
+        (home, c, log)
+    }
+
+    fn append_raw(log: &Path, text: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn scan(c: &mut Collector) {
+        c.workbuddy_log_watch.last_scan = 0;
+        c.poll_workbuddy_log_watch();
+    }
+
+    #[test]
+    fn approval_lines_split_across_scans_are_not_lost() {
+        let (home, mut c, log) = setup();
+        let sid = SID;
+        let request = format!(
+            "[9/26/2026, 3:00:11 AM.478] [Info] [pid=1] [enqueueSandboxApproval] Enqueued sandbox approval: tool=Bash, id=call-split, session={sid}, mainSession={sid}, queueSize=1"
+        );
+        let cut = request.find(", session=").unwrap();
+        append_raw(&log, &request[..cut]);
+        scan(&mut c);
+        let session_key = format!("workbuddy:{SID}");
+        assert_eq!(c.hub.sessions[&session_key]["status"], "running");
+        // 未换行的半行不能被当作已消费，offset 只能停在完整行末尾。
+        assert_eq!(
+            c.workbuddy_log_watch.offsets[&log],
+            "[Info] startup\n".len() as u64
+        );
+
+        append_raw(&log, &format!("{}\n", &request[cut..]));
+        scan(&mut c);
+        assert_eq!(c.hub.sessions[&session_key]["status"], "wait");
+        assert_eq!(
+            c.hub.sessions[&session_key]["pending"][0]["id"],
+            "call-split"
+        );
+
+        let settle = "[9/26/2026, 3:00:20 AM.123] [Info] [pid=1] [Approve] User approved tool: Bash, id: call-split, alwaysApprove: false, scope: session";
+        let cut = settle.len() - 25;
+        append_raw(&log, &settle[..cut]);
+        scan(&mut c);
+        assert_eq!(c.hub.sessions[&session_key]["status"], "wait");
+
+        append_raw(&log, &format!("{}\n", &settle[cut..]));
+        scan(&mut c);
+        assert_eq!(c.hub.sessions[&session_key]["status"], "running");
+        assert!(c.hub.sessions[&session_key]["pending"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }
