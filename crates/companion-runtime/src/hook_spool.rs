@@ -337,30 +337,47 @@ impl HookSpool {
         let mut count = 0;
         let mut start = 0;
         let mut complete = 0;
+        // 本轮末尾仍未拼完的跨行帧指令行位置（相对 buf）：checkpoint 只能推进到这里，
+        // 否则重启后内存里的 frames 丢失而 offset 已越过来源指令行，后半帧会被丢弃。
+        let mut open_frame_at: Option<usize> = None;
         for (i, byte) in buf.iter().enumerate() {
             if *byte == b'\n' {
                 match std::str::from_utf8(&buf[start..i]) {
-                    Ok(line) => match self.frames.push(line) {
-                        Frame::Event(value) => {
-                            // 投递回调 panic 时不推进 offset ⇒ 下次重投（至少一次）。
-                            consume(crate::hook_frame::stamp_observed_at(value, observed));
-                            count += 1;
+                    Ok(line) => {
+                        if line.starts_with(crate::hook_frame::SOURCE_DIRECTIVE) {
+                            open_frame_at = Some(start);
                         }
-                        Frame::Incomplete | Frame::Skipped => {}
-                        Frame::Invalid => eprintln!("忽略损坏的 hook 暂存记录"),
-                    },
+                        match self.frames.push(line) {
+                            Frame::Event(value) => {
+                                // 投递回调 panic 时不推进 offset ⇒ 下次重投（至少一次）。
+                                consume(crate::hook_frame::stamp_observed_at(value, observed));
+                                count += 1;
+                                open_frame_at = None;
+                            }
+                            Frame::Skipped => {}
+                            Frame::Invalid => {
+                                open_frame_at = None;
+                                eprintln!("忽略损坏的 hook 暂存记录");
+                            }
+                            Frame::Incomplete => {}
+                        }
+                    }
                     Err(_) => eprintln!("忽略损坏的 hook 暂存记录"),
                 }
                 start = i + 1;
                 complete = i + 1;
             }
         }
-        if complete > 0 {
-            let consumed = &buf[..complete];
+        let commit = open_frame_at.unwrap_or(complete);
+        if commit > 0 {
+            let consumed = &buf[..commit];
             let tail_start = consumed.len().saturating_sub(TAIL_BYTES);
             self.tail = consumed[tail_start..].to_vec();
-            self.offset += complete as u64;
+            self.offset += commit as u64;
             self.save_checkpoint();
+        }
+        if open_frame_at.is_some() {
+            self.frames.reset();
         }
         Ok(count)
     }
