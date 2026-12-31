@@ -60,9 +60,9 @@ const MESSAGE_BY_KIND: Readonly<Record<CreditFailureKind, string>> = {
  * 顺序有意义——`请求失败 (503)` 同时含「请求失败」与「503」，状态码优先；
  * 而 `error sending request for url (https://…/v1/usage)` 只命中网络特征。
  */
+// 三位纯数字状态码不进子串匹配表：统一由 `statusFromText` 按前缀/括号/独立码提取，
+// 避免把端口（14013、5030）、超时毫秒数（1500ms）里的数字子串误判成 HTTP 状态码。
 const UNAUTHORIZED_PATTERNS: readonly string[] = [
-  "401",
-  "403",
   "unauthorized",
   "forbidden",
   "invalid_grant",
@@ -75,7 +75,6 @@ const UNAUTHORIZED_PATTERNS: readonly string[] = [
 ];
 
 const RATE_LIMIT_PATTERNS: readonly string[] = [
-  "429",
   "rate limit",
   "rate_limit",
   "too many requests",
@@ -84,11 +83,6 @@ const RATE_LIMIT_PATTERNS: readonly string[] = [
 ];
 
 const SERVER_PATTERNS: readonly string[] = [
-  "500",
-  "501",
-  "502",
-  "503",
-  "504",
   "internal server error",
   "bad gateway",
   "service unavailable",
@@ -137,6 +131,8 @@ function hit(text: string, patterns: readonly string[]): boolean {
  * 因此要求状态码跟前缀词（`http` / `status` / `请求失败` / 括号）相邻。
  */
 function statusFromText(text: string): number | null {
+  const bare = /^(?:error\s+)?([45][0-9]{2})$/i.exec(text.trim());
+  if (bare) return Number(bare[1]);
   const anchored = /(?:\bhttp\b|\bstatus\b|\bcode\b|请求失败|状态码)[^0-9]{0,8}([45][0-9]{2})\b/i.exec(text);
   if (anchored) return Number(anchored[1]);
   const bracketed = /\(([45][0-9]{2})\)/.exec(text);
