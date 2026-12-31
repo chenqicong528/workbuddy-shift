@@ -78,4 +78,5 @@ mod tests {
     include!("tests/plugin_db.rs");
     include!("tests/plugin_db_ghost.rs");
     include!("tests/plugin_db_sync.rs");
+    include!("tests/plugin_db_sync_edge.rs");
 }

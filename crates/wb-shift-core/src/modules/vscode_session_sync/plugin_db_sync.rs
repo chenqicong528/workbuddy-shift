@@ -6,7 +6,7 @@
 //! 以及目标账号自己 DB 的 `last_message_at` / `revision` 推进（#158 作者口径：
 //! 「DB 归属与行查询按账号各自路径」）。
 
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 
 use super::SyncItemPlan;
@@ -74,12 +74,26 @@ fn touch_plugin_conversation(
         .map_err(|error| format!("开启目标会话库事务失败：{error}"))?;
     let head: i64 = tx
         .query_row(
-            "SELECT head_revision FROM catalog_metadata WHERE singleton = 1",
+            "SELECT COALESCE(head_revision, 0) FROM catalog_metadata WHERE singleton = 1",
             [],
             |r| r.get(0),
         )
         .map_err(|error| format!("读取目标库 catalog_metadata 失败：{error}"))?;
-    let revision = head + 1;
+    // 同一事务内取目标行当前值：行内 revision 或 last_message_at 可能高于目录水位，推进不得回退。
+    let current: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT COALESCE(revision, 0), COALESCE(last_message_at, 0) FROM conversations \
+             WHERE id = ?1 AND user_id = ?2",
+            params![session_id, target_uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("查询目标会话当前时间与修订号失败：{error}"))?;
+    let Some((row_revision, last_message_at)) = current else {
+        return Err("目标会话在插件 5.x 会话库中不存在，已停止同步".to_string());
+    };
+    let revision = head.max(row_revision).saturating_add(1);
+    let last_message_at = last_message_at.max(updated_at);
     tx.execute(
         "UPDATE catalog_metadata SET head_revision = ?1 WHERE singleton = 1",
         params![revision],
@@ -89,7 +103,7 @@ fn touch_plugin_conversation(
         .execute(
             "UPDATE conversations SET last_message_at = ?1, revision = ?2 \
              WHERE id = ?3 AND user_id = ?4",
-            params![updated_at, revision, session_id, target_uid],
+            params![last_message_at, revision, session_id, target_uid],
         )
         .map_err(|error| format!("更新目标会话时间失败：{error}"))?;
     if changed == 0 {
@@ -137,7 +151,29 @@ pub(super) fn execute_plugin_db_sync(
             return Err("当前客户端不支持仅同步归档，已拒绝".to_string());
         }
     };
-    touch_plugin_conversation(&db, &plan.target_uid, target_id, now_ms())?;
+    if let Err(error) = touch_plugin_conversation(&db, &plan.target_uid, target_id, now_ms()) {
+        // 正文已落盘但目标库元数据推进失败：若本次确实改了正文，恢复同步前快照，
+        // 避免「报告失败却已改动目标正文」后重跑预览又判为已一致而无法收敛。
+        let body_changed = match plan.mode {
+            SyncMode::FastForward => written > 0,
+            _ => true,
+        };
+        if body_changed {
+            return Err(
+                match codebuddy_ide_session::replace_body(
+                    paths,
+                    target_id,
+                    &plan.target_content.text,
+                ) {
+                    Ok(_) => format!("{error}；已回滚目标正文到同步前内容"),
+                    Err(rollback_error) => {
+                        format!("{error}；且回滚目标正文失败：{rollback_error}")
+                    }
+                },
+            );
+        }
+        return Err(error);
+    }
     let source_count = plan.source_content.normalized.record_count;
     Ok(json!({
         "groupId": plan.group_id,
